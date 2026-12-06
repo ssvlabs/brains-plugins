@@ -1,12 +1,15 @@
 {
   "name": "brains",
   "description": "Your memory layer: Gmail, Calendar, Drive, and prior Claude conversations as queryable pages, with reflexive recall, hook-driven turn-by-turn capture and inbox delivery, and boards/automations/workflows on top.",
-  "version": "2.11.3",
+  "version": "2.11.4",
   "author": {
     "name": "brains (ssvlabs)"
   },
   "homepage": "https://mybrains.ai",
-  "hooks": "./hooks/claude-hooks.json",
+  "hooks": [
+    "./hooks/claude-hooks.json",
+    "./hooks/claude-keepalive-hooks.json"
+  ],
   "userConfig": {
     "token": {
       "type": "string",

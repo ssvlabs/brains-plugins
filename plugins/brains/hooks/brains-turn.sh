@@ -112,24 +112,52 @@ capture_log() {  # role, outcome
   log "capture $role: $outcome status=${BRAINS_HTTP_CODE:-none} source=$BRAINS_CRED_SOURCE"
 }
 
-ingest_once() {  # role, content
-  local role payload outcome
-  role="$1"; payload="$2"
+ingest_once() {  # payload; sets _outcome
+  local payload
+  payload="$1"
   # An explicit ceiling on top of the resolver's default: the request is
   # backgrounded, and an unbounded one would linger instead of exiting.
   if brains_request ingest "$BRAINS_URL_INGEST" --max-time 5 \
        -X POST -H "Content-Type: application/json" -d "$payload"; then
-    outcome="ok"
+    _outcome="ok"
   elif [ "$BRAINS_HTTP_BLOCKED" = "1" ]; then
-    outcome="blocked"
+    _outcome="blocked"
+  elif [ "$BRAINS_HTTP_EXPIRED" = "1" ]; then
+    _outcome="expired"
   else
     case "${BRAINS_HTTP_CODE:-}" in
-      401|403) outcome="rejected" ;;
-      ''|000)  outcome="unreachable" ;;
-      *)       outcome="error" ;;
+      401|403) _outcome="rejected" ;;
+      ''|000)  _outcome="unreachable" ;;
+      *)       _outcome="error" ;;
     esac
   fi
-  capture_log "$role" "$outcome"
+}
+
+# A turn refused because the sign-in token is past its life gets one more try.
+# The keepalive hook in claude-keepalive-hooks.json makes Claude Code renew the
+# sign-in while this hook runs, and has 5 seconds to do it; the wait outlasts
+# that, then the store is read again. Still expired means nothing renewed it,
+# and that is recorded as a refusal so the sign-in note is raised.
+ingest_send() {  # role, payload
+  ingest_once "$2"
+  if [ "$_outcome" != "expired" ]; then
+    capture_log "$1" "$_outcome"
+    return 0
+  fi
+  brains_cred_return "$BRAINS_CRED_CONFIG"; BRAINS_CRED_CONFIG=""
+  _brains_cfg_suffix="retry.$RANDOM"
+  sleep 6
+  if ! brains_resolve_credential "$BASE"; then
+    capture_log "$1" expired
+    return 0
+  fi
+  ingest_once "$2"
+  case "$_outcome" in
+    ok)      log "capture $1: ok after renewal status=${BRAINS_HTTP_CODE:-none} source=$BRAINS_CRED_SOURCE" ;;
+    expired) capture_log "$1" expired
+             brains_health_note ingest "$BRAINS_URL_INGEST" rejected ;;
+    *)       capture_log "$1" "$_outcome" ;;
+  esac
 }
 
 ingest() {  # role, content
@@ -141,11 +169,13 @@ ingest() {  # role, content
   # Fire-and-forget, so this request outlives the hook. It takes its own lease
   # on the credential first — the hook's exit would otherwise remove the config
   # while curl was still starting up, and the POST would go out unauthenticated.
+  # Its output is closed so a client that reads the hook's pipes to their end
+  # does not wait out the retry.
   _lease=$(brains_cred_lease) || return 0
   ( BRAINS_CRED_CONFIG="$_lease"
-    trap 'brains_cred_return "$_lease"' EXIT
-    ingest_once "$role" "$payload"
-    brains_cred_return "$_lease" ) &
+    trap 'brains_cred_return "$BRAINS_CRED_CONFIG"' EXIT
+    ingest_send "$role" "$payload"
+    brains_cred_return "$BRAINS_CRED_CONFIG" ) >/dev/null 2>&1 &
 }
 
 if [ -n "$PROMPT" ]; then

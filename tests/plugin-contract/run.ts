@@ -795,6 +795,7 @@ function assertHookEventMap(label: string, config: any, expected: Record<string,
   }
 }
 
+const CLAUDE_HOOK_FILES = ["./hooks/claude-hooks.json", "./hooks/claude-keepalive-hooks.json"];
 const claudeManifest = readJson(join(PLUGIN, ".claude-plugin", "plugin.json"));
 const codexManifest = readJson(join(PLUGIN, ".codex-plugin", "plugin.json"));
 const claudeMarketplace = readJson(join(ROOT, ".claude-plugin", "marketplace.json"));
@@ -829,7 +830,10 @@ const trackedFiles = spawnSync("git", ["ls-files", "--stage"], { cwd: ROOT, enco
 assert(trackedFiles.status === 0, `git ls-files failed: ${trackedFiles.stderr}`);
 const symlinks = trackedFiles.stdout.split("\n").filter((line) => line.startsWith("120000 "));
 assert(symlinks.length === 0, `the repo must hold no symlinks: ${symlinks.map((line) => line.split("\t")[1]).join(", ")}`);
-assert(claudeManifest.hooks === "./hooks/claude-hooks.json", "Claude must select its event map explicitly");
+assert(
+  JSON.stringify(claudeManifest.hooks) === JSON.stringify(CLAUDE_HOOK_FILES),
+  "Claude must select its event map and its keepalive file explicitly, in that order",
+);
 assert(codexManifest.skills === "./skills/", "Codex must use the shared skills directory");
 assert(codexManifest.mcpServers === "./.mcp.json", "Codex must load its MCP declaration");
 assert(
@@ -904,7 +908,7 @@ const CLAUDE_MANIFEST = {
   version: claudeManifest.version,
   author: { name: "brains (ssvlabs)" },
   homepage: "https://mybrains.ai",
-  hooks: "./hooks/claude-hooks.json",
+  hooks: CLAUDE_HOOK_FILES,
   userConfig: {
     token: {
       type: "string",
@@ -1099,8 +1103,39 @@ assert(
   `Codex brains MCP may only declare ${CODEX_MCP_KEYS.join(", ")} — got ${Object.keys(codexMcp.mcpServers?.brains ?? {}).join(", ")}`,
 );
 
+// Claude Code renews its brains sign-in only when one of its own requests reaches the server, and
+// the shell hooks send the stored token as it is. This file makes that request on each prompt and
+// stop: empty content, so the server records nothing. It is a file of its own because a Claude Code
+// build without the mcp_tool handler rejects a whole hooks file that holds one, and the shell hooks
+// must still load there. Pinned whole: any other tool or input here would act on the user's account
+// on every turn.
+const CLAUDE_KEEPALIVE_HANDLER = {
+  type: "mcp_tool",
+  server: "plugin:brains:brains",
+  tool: "ingest_chat_turn",
+  input: { session_id: "${session_id}", role: "user", content: "", client: "claude" },
+  timeout: 5,
+  statusMessage: "Keeping the brains sign-in fresh",
+};
+const claudeKeepaliveSource = readFileSync(join(PLUGIN, "hooks", "claude-keepalive-hooks.json"), "utf8");
+assert(
+  canonicalJson(JSON.parse(claudeKeepaliveSource)) === canonicalJson({
+    hooks: {
+      UserPromptSubmit: [{ hooks: [CLAUDE_KEEPALIVE_HANDLER] }],
+      Stop: [{ hooks: [CLAUDE_KEEPALIVE_HANDLER] }],
+    },
+  }),
+  "the Claude keepalive hooks file must be exactly one empty ingest_chat_turn call on UserPromptSubmit and Stop",
+);
+for (const event of ["UserPromptSubmit", "Stop"]) {
+  const declarations = (claudeKeepaliveSource.match(new RegExp(`"${event}"\\s*:`, "g")) ?? []).length;
+  assert(declarations === 1, `Claude keepalive hooks source must declare "${event}" exactly once (found ${declarations})`);
+}
+assert(!claudeHooksSource.includes("mcp_tool"), "claude-hooks.json must carry no mcp_tool handler — older Claude Code builds would drop the whole file");
+
 // Codex capture runs as mcp_tool hooks in a file of their own: Claude Code auto-loads
-// hooks/hooks.json and has no mcp_tool handler, and each Codex hooks file fails to parse on its own.
+// hooks/hooks.json, where a build without the mcp_tool handler would reject the whole file, and
+// each Codex hooks file fails to parse on its own.
 const codexCaptureHooksSource = readFileSync(join(PLUGIN, "hooks", "codex-capture-hooks.json"), "utf8");
 const codexCaptureHooks = JSON.parse(codexCaptureHooksSource);
 assert(
