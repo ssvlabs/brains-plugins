@@ -146,13 +146,13 @@ ingest_send() {  # role, payload
   _brains_cfg_suffix="retry.$RANDOM"
   sleep 6
   brains_resolve_credential "$BASE" || { capture_log "$1" expired; return 0; }
+  _brains_expired_final=1
   ingest_once "$2"
-  case "$_outcome" in
-    ok)      log "capture $1: ok after renewal status=${BRAINS_HTTP_CODE:-none} source=$BRAINS_CRED_SOURCE" ;;
-    expired) capture_log "$1" expired
-             brains_health_note ingest "$BRAINS_URL_INGEST" rejected ;;
-    *)       capture_log "$1" "$_outcome" ;;
-  esac
+  if [ "$_outcome" = "ok" ]; then
+    log "capture $1: ok after renewal status=${BRAINS_HTTP_CODE:-none} source=$BRAINS_CRED_SOURCE"
+  else
+    capture_log "$1" "$_outcome"
+  fi
 }
 
 ingest() {  # role, content

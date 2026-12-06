@@ -1277,6 +1277,13 @@ section("an expired client sign-in is not a sign-out — no note, one retry, and
   check("the expired marker does not carry over to the next request in the same shell",
     second.line === "rejected|401|0", second.line);
 
+  // The turn hook's retry: the same answer is the refusal, recorded by the
+  // request itself, so a newer request's result is never overwritten by it.
+  const final = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: expiredStore }, freshState(), "_brains_expired_final=1\n");
+  check("an expired answer to the retry is recorded as rejected by that request, with the note",
+    final.line === "rejected|401|1" && final.note.includes("claude mcp login plugin:brains:brains"),
+    final.line + final.note);
+
   // No client renews a configured token, so "expired" there has no quiet way back.
   const explicit = refuse({ BRAINS_API_TOKEN: "tok-expired-explicit", BRAINS_CREDENTIAL_STORE_DISABLED: "1" });
   check("an explicit token answered 'token expired' stays rejected and keeps its note",
@@ -2010,7 +2017,7 @@ const MUTATIONS: Mutation[] = [
   {
     label: "the expired-sign-in state (401 'token expired' on the client's own sign-in)",
     file: "hooks/lib/brains-credential.sh",
-    find: `    outcome="expired"; BRAINS_HTTP_EXPIRED=1`,
+    find: `    [ "$_brains_expired_final" = "1" ] || outcome="expired"`,
     replace: `    :`,
     probe: `. "$LIB"; brains_resolve_endpoints "$ORIGIN"; brains_resolve_credential "$ORIGIN" >/dev/null 2>&1
 brains_request ingest "$BRAINS_URL_INGEST" -X POST -d '{}' >/dev/null 2>&1

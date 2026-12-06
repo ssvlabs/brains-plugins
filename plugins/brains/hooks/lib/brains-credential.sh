@@ -476,6 +476,7 @@ _brains_snapshot() {
 # r.$$.cfg; one that resolves again sets its own suffix first. Assigned here so
 # the environment cannot choose a path component.
 _brains_cfg_suffix="cfg"
+_brains_expired_final=0
 _brains_write_config() {   # source-kind, locator, store-file(optional)
   local kind locator store cfgdir cfg rc
   kind="$1"; locator="${2:-}"; store="${3:-}"
@@ -1080,7 +1081,10 @@ _brains_request_impl() {
   # explicitly configured token.
   if [ "$code" = "401" ] && [ "$BRAINS_CRED_SOURCE" = "claude-oauth" ] &&
      printf '%s' "$body" | jq -e '.error == "token expired"' >/dev/null 2>&1; then
-    outcome="expired"; BRAINS_HTTP_EXPIRED=1
+    BRAINS_HTTP_EXPIRED=1
+    # The turn hook's one retry asks for the refusal instead: nothing renewed
+    # the sign-in, and the note must come from this request's own generation.
+    [ "$_brains_expired_final" = "1" ] || outcome="expired"
   fi
   brains_health_apply "$cap" "$url" "$gen" "$outcome"
   [ "$BRAINS_HTTP_OK" = "1" ] || return 1
