@@ -1253,12 +1253,21 @@ section("an expired client sign-in is not a sign-out — no note, one retry, and
   check("after expiry the next accepted request is sent and the state is ok again",
     renewed.line === "ok|200|0" && renewed.note.trim() === "", renewed.line + renewed.note);
 
-  const revoked = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: storeWith("revoked-store", "tok-revoked") });
+  const revokedStore = storeWith("revoked-store", "tok-revoked");
+  const revoked = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: revokedStore });
   check("a refused sign-in that is NOT expired is still rejected",
     revoked.line === "rejected|401|0", revoked.line);
   check("and still raises the sign-in note",
     revoked.note.includes("<!-- brains:capture -->") && revoked.note.includes("claude mcp login plugin:brains:brains"),
     revoked.note);
+
+  // One shell, two requests: the marker belongs to the request that set it.
+  const second = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: expiredStore }, freshState(),
+    `brains_resolve_endpoints "${ORIGIN}"\nbrains_resolve_credential "${ORIGIN}" || exit 9\n` +
+      `brains_request ingest "$BRAINS_URL_INGEST" -X POST -d '{}'\n` +
+      `[ "$BRAINS_HTTP_EXPIRED" = "1" ] || exit 8\nBRAINS_CLAUDE_CREDENTIALS_FILE="${revokedStore}"\n`);
+  check("the expired marker does not carry over to the next request in the same shell",
+    second.line === "rejected|401|0", second.line);
 
   // No client renews a configured token, so "expired" there has no quiet way back.
   const explicit = refuse({ BRAINS_API_TOKEN: "tok-expired-explicit", BRAINS_CREDENTIAL_STORE_DISABLED: "1" });
@@ -1352,6 +1361,25 @@ section("an expired client sign-in is not a sign-out — no note, one retry, and
     check("and the next prompt gets the sign-in note",
       next.stdout.includes("claude mcp login plugin:brains:brains"), next.stdout);
     check("the failed retry leaves no credential file behind", leftovers(state).length === 0, leftovers(state).join(","));
+  }
+  {
+    // The sign-in is gone from the store by the time of the retry: nothing is
+    // sent a second time, least of all a request with no credential.
+    const state = freshState();
+    const store = fixture("retry-gone", {
+      mcpOAuth: { "a|1": { accessToken: "tok-expired-gone", serverUrl: `${ORIGIN}/mcp`, serverName: "brains" } },
+    });
+    const mark = readHits().length;
+    runTurn(state, store, "retry-gone");
+    waitPosts(mark, 1, 40);
+    writeFileSync(store, JSON.stringify({ mcpOAuth: {} }));
+    let lines: string[] = [];
+    for (let i = 0; i < 100 && lines.length === 0; i++) { spawnSync("sleep", ["0.1"]); lines = captureLines(state); }
+    spawnSync("sleep", ["0.5"]);
+    check("with no sign-in left to read, the turn is not sent again", posts(mark).length === 1, `${posts(mark).length} POSTs`);
+    check("and the log says expired",
+      lines.length === 1 && /capture user: expired /.test(lines[0] ?? ""), JSON.stringify(lines));
+    check("and no credential file is left behind", leftovers(state).length === 0, leftovers(state).join(","));
   }
 }
 

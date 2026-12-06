@@ -113,12 +113,10 @@ capture_log() {  # role, outcome
 }
 
 ingest_once() {  # payload; sets _outcome
-  local payload
-  payload="$1"
   # An explicit ceiling on top of the resolver's default: the request is
   # backgrounded, and an unbounded one would linger instead of exiting.
   if brains_request ingest "$BRAINS_URL_INGEST" --max-time 5 \
-       -X POST -H "Content-Type: application/json" -d "$payload"; then
+       -X POST -H "Content-Type: application/json" -d "$1"; then
     _outcome="ok"
   elif [ "$BRAINS_HTTP_BLOCKED" = "1" ]; then
     _outcome="blocked"
@@ -144,13 +142,10 @@ ingest_send() {  # role, payload
     capture_log "$1" "$_outcome"
     return 0
   fi
-  brains_cred_return "$BRAINS_CRED_CONFIG"; BRAINS_CRED_CONFIG=""
+  # A directory of its own: the hook's exit removes the one it resolved into.
   _brains_cfg_suffix="retry.$RANDOM"
   sleep 6
-  if ! brains_resolve_credential "$BASE"; then
-    capture_log "$1" expired
-    return 0
-  fi
+  brains_resolve_credential "$BASE" || { capture_log "$1" expired; return 0; }
   ingest_once "$2"
   case "$_outcome" in
     ok)      log "capture $1: ok after renewal status=${BRAINS_HTTP_CODE:-none} source=$BRAINS_CRED_SOURCE" ;;
