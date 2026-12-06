@@ -1261,6 +1261,14 @@ section("an expired client sign-in is not a sign-out — no note, one retry, and
     revoked.note.includes("<!-- brains:capture -->") && revoked.note.includes("claude mcp login plugin:brains:brains"),
     revoked.note);
 
+  // A refusal already on record is not downgraded by an expired answer, so the
+  // note cannot be hidden while nothing renews the sign-in; a success clears it.
+  const latched = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: revokedStore });
+  const still = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: expiredStore }, latched.state);
+  check("an expired answer does not replace a refusal already on record", still.line === "rejected|401|1", still.line);
+  const cleared = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: PRIMARY_STORE }, latched.state);
+  check("and an accepted request clears it", cleared.line === "ok|200|0", cleared.line);
+
   // One shell, two requests: the marker belongs to the request that set it.
   const second = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: expiredStore }, freshState(),
     `brains_resolve_endpoints "${ORIGIN}"\nbrains_resolve_credential "${ORIGIN}" || exit 9\n` +
@@ -1357,9 +1365,17 @@ section("an expired client sign-in is not a sign-out — no note, one retry, and
       lines.length === 1 && /capture user: expired status=401 source=claude-oauth$/.test(lines[0] ?? ""),
       JSON.stringify(lines));
     check("an expiry nothing renewed is recorded as rejected", stateOf(state) === "rejected", stateOf(state));
-    const next = sh(`brains_resolve_endpoints "${ORIGIN}"\nbrains_capture_signal`, { state });
+    // The next real prompt: its own first answer is "expired" again, and the
+    // refusal has to survive that for the note to be printed.
+    const mark2 = readHits().length;
+    const again = runTurn(state, store, "retry-dead");
     check("and the next prompt gets the sign-in note",
-      next.stdout.includes("claude mcp login plugin:brains:brains"), next.stdout);
+      again.stdout.includes("claude mcp login plugin:brains:brains"), again.stdout);
+    waitPosts(mark2, 1, 40);
+    spawnSync("sleep", ["0.3"]);
+    check("which that prompt's own expired answer does not take back", stateOf(state) === "rejected", stateOf(state));
+    waitPosts(mark2, 2, 120);
+    spawnSync("sleep", ["1"]);
     check("the failed retry leaves no credential file behind", leftovers(state).length === 0, leftovers(state).join(","));
   }
   {

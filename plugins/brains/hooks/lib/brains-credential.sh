@@ -822,7 +822,7 @@ brains_health_begin() {   # capability, url
 }
 
 brains_health_apply() {   # capability, url, generation, outcome
-  local cap url gen outcome d a
+  local cap url gen outcome d a s
   cap="$1"; url="$2"; gen="$3"; outcome="$4"
   case "$gen" in ''|*[!0-9]*|0) return 0 ;; esac
   d=$(_brains_health_dir "$cap" "$url")
@@ -832,6 +832,12 @@ brains_health_apply() {   # capability, url, generation, outcome
   [ -f "$d/applied" ] && read -r a <"$d/applied" 2>/dev/null
   case "$a" in ''|*[!0-9]*) a=0 ;; esac
   if [ "$gen" -gt "$a" ]; then
+    # A refusal on record outlasts an expired answer; only a success clears it.
+    # Otherwise each prompt's first answer would hide the sign-in note for as
+    # long as nothing renews the sign-in.
+    s=""
+    [ -f "$d/state" ] && read -r s <"$d/state" 2>/dev/null
+    [ "$outcome" = "expired" ] && [ "$s" = "rejected" ] && outcome="rejected"
     printf '%s' "$outcome" >"$d/state.tmp" 2>/dev/null && mv -f "$d/state.tmp" "$d/state" 2>/dev/null
     printf '%s' "$gen" >"$d/applied" 2>/dev/null
     # A healthy result re-arms the signals this success actually disproves, and
