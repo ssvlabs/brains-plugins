@@ -5,14 +5,13 @@ name: Assign reviewers
 # (a stacked PR whose parent merged). No gate, no re-roll: the review request
 # is the whole system.
 #
-# GitHub runs pull_request_target workflows from the default branch, which is
-# main here, and the pool is read from main too, so a change to either file
-# takes effect once merged into main.
+# The pool is read from main, so a pool change takes effect once merged. A PR
+# that edits this file runs its own copy.
 
 on:
-  # pull_request_target so fork and Dependabot PRs get a write token. This job
-  # must never check out or run PR code: it only reads the pool from the base.
-  pull_request_target:
+  # GitHub blocks pull_request_target on public repositories by default, so
+  # this is pull_request: a fork PR gets a read-only token and is skipped below.
+  pull_request:
     types: [opened, edited]
     branches: [main]
 
@@ -23,7 +22,9 @@ permissions:
 jobs:
   assign:
     # `edited` fires on every title/body edit; only a base change is a retarget.
-    if: github.event.action == 'opened' || github.event.changes.base != null
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action == 'opened' || github.event.changes.base != null)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
