@@ -151,6 +151,7 @@ ingest_send() {  # role, payload
   if [ "$_outcome" = "ok" ]; then
     log "capture $1: ok after renewal status=${BRAINS_HTTP_CODE:-none} source=$BRAINS_CRED_SOURCE"
   else
+    [ "$_outcome" = "expired" ] && _outcome="rejected"
     capture_log "$1" "$_outcome"
   fi
 }

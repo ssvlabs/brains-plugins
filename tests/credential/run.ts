@@ -1368,8 +1368,8 @@ section("an expired client sign-in is not a sign-out — no note, one retry, and
     check("a turn still refused as expired is retried once and no more",
       posts(mark).length === 2 && sent[1]?.auth === "Bearer tok-expired-dead", `${posts(mark).length} POSTs`);
     const lines = waitLog(state);
-    check("the log says the turn was refused as expired",
-      lines.length === 1 && /capture user: expired status=401 source=claude-oauth$/.test(lines[0] ?? ""),
+    check("the log names the refusal the retry recorded",
+      lines.length === 1 && /capture user: rejected status=401 source=claude-oauth$/.test(lines[0] ?? ""),
       JSON.stringify(lines));
     check("an expiry nothing renewed is recorded as rejected", stateOf(state) === "rejected", stateOf(state));
     // The next real prompt: its own first answer is "expired" again, and the
