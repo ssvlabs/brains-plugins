@@ -1223,6 +1223,189 @@ section("the turn hook's backgrounded ingest actually carries a credential");
     readDirNames(join(state, "tmp")).join(","));
 }
 
+// =============================================================== expired sign-in
+section("an expired client sign-in is not a sign-out — no note, one retry, and the note when nothing renews it");
+{
+  // One request through the library, then the note the next prompt would print.
+  const refuse = (env: Record<string, string>, state = freshState(), pre = "") => {
+    const r = sh(
+      `${pre}brains_resolve_endpoints "${ORIGIN}"\nbrains_resolve_credential "${ORIGIN}" || exit 9\n` +
+        `brains_request ingest "$BRAINS_URL_INGEST" -X POST -d '{}'\n` +
+        `printf '%s|%s|%s\\n' "$(brains_health_state ingest "$BRAINS_URL_INGEST")" "$BRAINS_HTTP_CODE" "$BRAINS_HTTP_EXPIRED"\n` +
+        `brains_capture_signal`,
+      { state, env },
+    );
+    const [line, ...rest] = r.stdout.split("\n");
+    return { line, note: rest.join("\n"), state };
+  };
+  // Named fixtures: storeFor() keys its file on the URL, so a second token for
+  // the same URL would overwrite the store every other section reads.
+  const storeWith = (name: string, token: string) => fixture(name, {
+    mcpOAuth: { "plugin:brains:brains|h": { accessToken: token, serverUrl: `${ORIGIN}/mcp`, serverName: "plugin:brains:brains" } },
+  });
+  const expiredStore = storeWith("expired-store", "tok-expired-1");
+  const expired = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: expiredStore });
+  check("an expired Claude sign-in is recorded as expired, not rejected",
+    expired.line === "expired|401|1", expired.line);
+  check("and raises no sign-in note", expired.note.trim() === "", expired.note);
+  // Armed: the same state directory, a token the server accepts, and the next request goes out.
+  const renewed = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: PRIMARY_STORE }, expired.state);
+  check("after expiry the next accepted request is sent and the state is ok again",
+    renewed.line === "ok|200|0" && renewed.note.trim() === "", renewed.line + renewed.note);
+
+  const revokedStore = storeWith("revoked-store", "tok-revoked");
+  const revoked = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: revokedStore });
+  check("a refused sign-in that is NOT expired is still rejected",
+    revoked.line === "rejected|401|0", revoked.line);
+  check("and still raises the sign-in note",
+    revoked.note.includes("<!-- brains:capture -->") && revoked.note.includes("claude mcp login plugin:brains:brains"),
+    revoked.note);
+
+  // A refusal already on record is not downgraded by an expired answer, so the
+  // note cannot be hidden while nothing renews the sign-in; a success clears it.
+  const latched = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: revokedStore });
+  const still = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: expiredStore }, latched.state);
+  check("an expired answer does not replace a refusal already on record", still.line === "rejected|401|1", still.line);
+  const cleared = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: PRIMARY_STORE }, latched.state);
+  check("and an accepted request clears it", cleared.line === "ok|200|0", cleared.line);
+
+  // One shell, two requests: the marker belongs to the request that set it.
+  const second = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: expiredStore }, freshState(),
+    `brains_resolve_endpoints "${ORIGIN}"\nbrains_resolve_credential "${ORIGIN}" || exit 9\n` +
+      `brains_request ingest "$BRAINS_URL_INGEST" -X POST -d '{}'\n` +
+      `[ "$BRAINS_HTTP_EXPIRED" = "1" ] || exit 8\nBRAINS_CLAUDE_CREDENTIALS_FILE="${revokedStore}"\n`);
+  check("the expired marker does not carry over to the next request in the same shell",
+    second.line === "rejected|401|0", second.line);
+
+  // The turn hook's retry: the same answer is the refusal, recorded by the
+  // request itself, so a newer request's result is never overwritten by it.
+  const final = refuse({ BRAINS_CLAUDE_CREDENTIALS_FILE: expiredStore }, freshState(), "_brains_expired_final=1\n");
+  check("an expired answer to the retry is recorded as rejected by that request, with the note",
+    final.line === "rejected|401|1" && final.note.includes("claude mcp login plugin:brains:brains"),
+    final.line + final.note);
+
+  // No client renews a configured token, so "expired" there has no quiet way back.
+  const explicit = refuse({ BRAINS_API_TOKEN: "tok-expired-explicit", BRAINS_CREDENTIAL_STORE_DISABLED: "1" });
+  check("an explicit token answered 'token expired' stays rejected and keeps its note",
+    explicit.line === "rejected|401|0" && explicit.note.includes("<!-- brains:capture -->"),
+    explicit.line + explicit.note);
+
+  const rig = codexRig({ k: codexEntry("tok-expired-codex") });
+  const codex = refuse(rig.env, rig.state, "BRAINS_CRED_CLIENT=codex\n");
+  check("a Codex file sign-in answered 'token expired' stays rejected — nothing here renews it",
+    codex.line === "rejected|401|0", codex.line);
+}
+{
+  // The real turn hook. The first POST is refused as expired; the hook waits
+  // for the client to renew, reads the store again and sends once more.
+  const runTurn = (state: string, store: string, session: string) =>
+    spawnSync("bash", [TURN], {
+      input: JSON.stringify({ session_id: session, prompt: "hello" }),
+      env: {
+        ...(process.env as Record<string, string>),
+        CLAUDE_PLUGIN_OPTION_TOKEN: "", BRAINS_API_TOKEN: "", BRAINS_INBOX_TOKEN: "",
+        BRAINS_STATE_DIR: state, BRAINS_ENDPOINT: ORIGIN,
+        BRAINS_CLAUDE_CREDENTIALS_FILE: store, CODEX_HOME: EMPTY_CODEX_HOME,
+      },
+      encoding: "utf8", timeout: 30000,
+    });
+  const posts = (mark: number) => readHits().slice(mark).filter((h) => h.path === "/ingest/claude");
+  const waitPosts = (mark: number, want: number, tenths: number) => {
+    for (let i = 0; i < tenths && posts(mark).length < want; i++) spawnSync("sleep", ["0.1"]);
+    return posts(mark);
+  };
+  const captureLines = (state: string) => {
+    const p = join(state, "brains.log");
+    return (existsSync(p) ? readFileSync(p, "utf8") : "").split("\n").filter((l) => l.includes("capture "));
+  };
+  const waitLog = (state: string) => {
+    for (let i = 0; i < 40 && captureLines(state).length === 0; i++) spawnSync("sleep", ["0.1"]);
+    return captureLines(state);
+  };
+  const stateOf = (state: string) =>
+    sh(`brains_resolve_endpoints "${ORIGIN}"\nprintf '%s' "$(brains_health_state ingest "$BRAINS_URL_INGEST")"`, { state }).stdout;
+  const leftovers = (state: string) => readDirNames(join(state, "tmp")).filter((d) => d.startsWith("r."));
+
+  {
+    const state = freshState();
+    const store = fixture("retry-renewed", {
+      mcpOAuth: { "a|1": { accessToken: "tok-expired-turn", serverUrl: `${ORIGIN}/mcp`, serverName: "brains" } },
+    });
+    const mark = readHits().length;
+    const r = runTurn(state, store, "retry-renewed");
+    check("the hook does not wait for the retry", r.status === 0 && waitPosts(mark, 1, 40).length === 1, String(r.status));
+    check("the turn hook's stdout carries no sign-in note on expiry", !r.stdout.includes("brains:capture"), r.stdout);
+    // The client's renewal, as the hook sees it: the same store entry, a new token.
+    writeFileSync(store, JSON.stringify({
+      mcpOAuth: { "a|1": { accessToken: "tok-renewed", serverUrl: `${ORIGIN}/mcp`, serverName: "brains" } },
+    }));
+    const sent = waitPosts(mark, 2, 120);
+    check("a turn refused as expired is sent once more, with the renewed token",
+      sent.length === 2 && sent[0]?.auth === "Bearer tok-expired-turn" && sent[1]?.auth === "Bearer tok-renewed",
+      JSON.stringify(sent.map((h) => h.auth)));
+    const lines = waitLog(state);
+    check("the log names the retried outcome",
+      lines.length === 1 && /capture user: ok after renewal status=200 source=claude-oauth$/.test(lines[0] ?? ""),
+      JSON.stringify(lines));
+    check("and capture health is ok", stateOf(state) === "ok", stateOf(state));
+    spawnSync("sleep", ["0.5"]);
+    check("the retry leaves no credential file behind", leftovers(state).length === 0, leftovers(state).join(","));
+    const inboxLog = readFileSync(join(state, "brains.log"), "utf8");
+    check("the inbox names an expired refusal as expired",
+      /inbox expired: status=401/.test(inboxLog) && !/inbox rejected/.test(inboxLog), inboxLog);
+  }
+  {
+    // Nothing renewed the sign-in: an old client build, a server that is not
+    // connected, or a sign-in that cannot be renewed. Then it IS a sign-out.
+    const state = freshState();
+    const store = fixture("retry-dead", {
+      mcpOAuth: { "a|1": { accessToken: "tok-expired-dead", serverUrl: `${ORIGIN}/mcp`, serverName: "brains" } },
+    });
+    const mark = readHits().length;
+    runTurn(state, store, "retry-dead");
+    const sent = waitPosts(mark, 2, 120);
+    spawnSync("sleep", ["1"]);
+    check("a turn still refused as expired is retried once and no more",
+      posts(mark).length === 2 && sent[1]?.auth === "Bearer tok-expired-dead", `${posts(mark).length} POSTs`);
+    const lines = waitLog(state);
+    check("the log names the refusal the retry recorded",
+      lines.length === 1 && /capture user: rejected status=401 source=claude-oauth$/.test(lines[0] ?? ""),
+      JSON.stringify(lines));
+    check("an expiry nothing renewed is recorded as rejected", stateOf(state) === "rejected", stateOf(state));
+    // The next real prompt: its own first answer is "expired" again, and the
+    // refusal has to survive that for the note to be printed.
+    const mark2 = readHits().length;
+    const again = runTurn(state, store, "retry-dead");
+    check("and the next prompt gets the sign-in note",
+      again.stdout.includes("claude mcp login plugin:brains:brains"), again.stdout);
+    waitPosts(mark2, 1, 40);
+    spawnSync("sleep", ["0.3"]);
+    check("which that prompt's own expired answer does not take back", stateOf(state) === "rejected", stateOf(state));
+    waitPosts(mark2, 2, 120);
+    spawnSync("sleep", ["1"]);
+    check("the failed retry leaves no credential file behind", leftovers(state).length === 0, leftovers(state).join(","));
+  }
+  {
+    // The sign-in is gone from the store by the time of the retry: nothing is
+    // sent a second time, least of all a request with no credential.
+    const state = freshState();
+    const store = fixture("retry-gone", {
+      mcpOAuth: { "a|1": { accessToken: "tok-expired-gone", serverUrl: `${ORIGIN}/mcp`, serverName: "brains" } },
+    });
+    const mark = readHits().length;
+    runTurn(state, store, "retry-gone");
+    waitPosts(mark, 1, 40);
+    writeFileSync(store, JSON.stringify({ mcpOAuth: {} }));
+    let lines: string[] = [];
+    for (let i = 0; i < 100 && lines.length === 0; i++) { spawnSync("sleep", ["0.1"]); lines = captureLines(state); }
+    spawnSync("sleep", ["0.5"]);
+    check("with no sign-in left to read, the turn is not sent again", posts(mark).length === 1, `${posts(mark).length} POSTs`);
+    check("and the log says expired",
+      lines.length === 1 && /capture user: expired /.test(lines[0] ?? ""), JSON.stringify(lines));
+    check("and no credential file is left behind", leftovers(state).length === 0, leftovers(state).join(","));
+  }
+}
+
 // =============================================================== no keychain on Codex
 section("Codex: no hook runs `security`, at session start, on a prompt, or at stop");
 {
@@ -1827,7 +2010,39 @@ type Mutation = {
 // that verdict on a loaded machine, and the ones without a precondition are the
 // ones that could. Pinning the unmutated answer turns "the probe never reached
 // its mechanism" from a flaky red into a specific one that names the setup.
+const MUTATION_EXPIRED_STORE = fixture("mutation-expired-store", {
+  mcpOAuth: { "plugin:brains:brains|h": { accessToken: "tok-expired-mut", serverUrl: `${ORIGIN}/mcp`, serverName: "plugin:brains:brains" } },
+});
 const MUTATIONS: Mutation[] = [
+  {
+    label: "the expired-sign-in state (401 'token expired' on the client's own sign-in)",
+    file: "hooks/lib/brains-credential.sh",
+    find: `    [ "$_brains_expired_final" = "1" ] || outcome="expired"`,
+    replace: `    :`,
+    probe: `. "$LIB"; brains_resolve_endpoints "$ORIGIN"; brains_resolve_credential "$ORIGIN" >/dev/null 2>&1
+brains_request ingest "$BRAINS_URL_INGEST" -X POST -d '{}' >/dev/null 2>&1
+printf '%s/%s' "$BRAINS_HTTP_CODE" "$(brains_health_state ingest "$BRAINS_URL_INGEST")"`,
+    env: { BRAINS_CLAUDE_CREDENTIALS_FILE: MUTATION_EXPIRED_STORE },
+    requires: "401/expired",
+  },
+  {
+    // Counted off the stub's receipt log: a turn refused as expired is sent a
+    // second time, and only once more.
+    label: "the turn hook's one retry of a turn refused as expired",
+    file: "hooks/brains-turn.sh",
+    find: `  if [ "$_outcome" != "expired" ]; then`,
+    replace: `  if :; then`,
+    probe: `n0=$(wc -l <"$HITS" 2>/dev/null | tr -d ' '); [ -n "$n0" ] || n0=0
+posts() { tail -n "+$((n0+1))" "$HITS" 2>/dev/null | grep -c '/ingest/claude'; }
+bash "$TURNCOPY" <<<'{"session_id":"mut-retry","prompt":"x"}' >/dev/null 2>&1
+k=0; while [ $k -lt 100 ]; do
+  [ "$(posts)" -ge 2 ] && break
+  sleep 0.1; k=$((k+1))
+done
+sleep 0.5; printf '%s' "$(posts)"`,
+    env: { BRAINS_CLAUDE_CREDENTIALS_FILE: MUTATION_EXPIRED_STORE },
+    requires: "2",
+  },
   {
     // Registered as the PAIR — the trap and the explicit return — and observed
     // on NORMAL completion. Two things forced that. The trap alone is not
@@ -1841,8 +2056,8 @@ const MUTATIONS: Mutation[] = [
     // gone.
     label: "the turn hook's ingest-lease cleanup (trap + explicit return)",
     file: "hooks/brains-turn.sh",
-    find: `    trap 'brains_cred_return "$_lease"' EXIT\n    ingest_once "$role" "$payload"\n    brains_cred_return "$_lease" ) &`,
-    replace: `    ingest_once "$role" "$payload" ) &`,
+    find: `    trap 'brains_cred_return "$BRAINS_CRED_CONFIG"' EXIT\n    ingest_send "$role" "$payload"\n    brains_cred_return "$BRAINS_CRED_CONFIG" ) >/dev/null 2>&1 &`,
+    replace: `    ingest_send "$role" "$payload" ) >/dev/null 2>&1 &`,
     // Answers TWO questions, because "no lease left behind" alone is also what a
     // hook that never took one says. `posts` is read off the stub's receipt log
     // and proves the backgrounded request really happened; `leases` is the

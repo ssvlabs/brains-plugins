@@ -40,14 +40,18 @@ const mk = (name, handler) => {
     req.on("data", (c) => { b += c; });
     req.on("end", () => {
       log(ready[name], req, b);
-      const r = handler(req.url || "");
+      const r = handler(req.url || "", req.headers.authorization || "");
       res.writeHead(r.code, { "content-type": "application/json" });
       res.end(r.body);
     });
   });
   listen(name, server);
 };
-mk("primary", (p) => {
+mk("primary", (p, auth) => {
+  // The two refusals the real server tells apart by body: a token past its
+  // life, and one it does not know.
+  if (auth.startsWith("Bearer tok-expired")) return { code: 401, body: '{"error":"token expired","hint":"refresh"}' };
+  if (auth.startsWith("Bearer tok-revoked")) return { code: 401, body: '{"error":"invalid token"}' };
   if (p.startsWith("/forbidden")) return { code: 403, body: '{"error":"forbidden"}' };
   // Returns something the inbox engine must ACK, so a test can exercise the
   // acknowledgement path — and therefore its credential lease.
