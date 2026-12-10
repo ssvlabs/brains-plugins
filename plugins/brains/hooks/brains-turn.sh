@@ -135,7 +135,8 @@ ingest_once() {  # payload; sets _outcome
 # The keepalive hook in claude-keepalive-hooks.json makes Claude Code renew the
 # sign-in while this hook runs, and has 5 seconds to do it; the wait outlasts
 # that, then the store is read again. Still expired means nothing renewed it,
-# and that is recorded as a refusal so the sign-in note is raised.
+# and that is recorded as a refusal so the sign-in note is raised; it stays
+# raised until an answer other than expired replaces the record.
 ingest_send() {  # role, payload
   ingest_once "$2"
   if [ "$_outcome" != "expired" ]; then

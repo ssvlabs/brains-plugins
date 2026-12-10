@@ -833,9 +833,9 @@ brains_health_apply() {   # capability, url, generation, outcome
   [ -f "$d/applied" ] && read -r a <"$d/applied" 2>/dev/null
   case "$a" in ''|*[!0-9]*) a=0 ;; esac
   if [ "$gen" -gt "$a" ]; then
-    # A refusal on record outlasts an expired answer; only a success clears it.
-    # Otherwise each prompt's first answer would hide the sign-in note for as
-    # long as nothing renews the sign-in.
+    # A refusal on record outlasts an expired answer; any other answer replaces
+    # it. Otherwise each prompt's first answer would hide the sign-in note for
+    # as long as nothing renews the sign-in.
     s=""
     [ -f "$d/state" ] && read -r s <"$d/state" 2>/dev/null
     [ "$outcome" = "expired" ] && [ "$s" = "rejected" ] && outcome="rejected"
