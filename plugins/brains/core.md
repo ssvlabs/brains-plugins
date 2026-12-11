@@ -1,4 +1,4 @@
-<!-- brains:core:start v=8 -->
+<!-- brains:core:start v=9 -->
 # brains — your memory layer
 
 You have a memory layer called **brains** (the `brains` MCP server). It holds the
@@ -12,10 +12,10 @@ connectors. Skip it for pure current-repository code, general knowledge,
 explicit memory opt-out, or when brains is unavailable.
 
 **Use the cheapest useful read.** Cache `whoami` and `list_integrations` once
-per session. Use `list_pages` for recents, `search` for exact terms, `query` for
-conceptual requests, and `get_page` only after a result supplies a slug. If
-expected mail, calendar or file data is missing, pull it live
-(Gmail/Calendar/Drive: `fetch_from_integration`; Outlook, OneDrive, other
+per session. Use `list_pages` for recents, `search` for exact terms,
+`query_pages` for conceptual requests, and `get_page` only after a result
+supplies a slug. If expected mail, calendar or file data is missing, pull it
+live (Gmail/Calendar/Drive: `fetch_from_integration`; Outlook, OneDrive, other
 installs: read actions via `act_on_integration`), then re-read. After ~5 empty
 live searches for one fact, stop and report what you tried. If you find the
 source but can't read it, say what you found and stop. Never guess. Chain
