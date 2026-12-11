@@ -85,9 +85,10 @@ before the cutoff). Treat any other field as informational, not as contract.
 ### 5. Compatibility
 
 If `query_pages` / `query_rows` / `query_boards` / `query_mini_sites` are not in
-the tool list, the server predates this protocol — fall back to `search` (pages,
-keyword — note it takes `query=`, not `text=`). Do not call the old `query` tool:
-it is deprecated.
+the tool list, the server predates this protocol — fall back to `query` (ranked
+across all collections at once) and `search` (pages, keyword — note it takes
+`query=`, not `text=`). When the arms are listed, do not call `query`: it is
+deprecated.
 
 ## The one gotcha
 
@@ -138,9 +139,10 @@ gmail-inbox `search_emails` action runs a live Gmail search (see `brains-write`)
 
 **Outlook, OneDrive, and other installs:** `fetch_from_integration` does not
 accept these. Find the install's read action with `query_pages
-type=integration_action text="<intent>"` (on a server without `query_pages`:
-`search type=integration_action query="<intent>"`), `get_page` the result, then call it with `act_on_integration`
-(call shape: `brains-write`). Use read actions only:
+type=integration_action text="<intent>"` (on a server without the arms:
+`query type=integration_action text="<intent>"`), `get_page` the result, then
+call it with `act_on_integration` (call shape: `brains-write`). Use read actions
+only:
 
 - **Outlook** — `search_messages` to find mail (Microsoft 365 accounts
   only; on an outlook.com or hotmail.com account use `query_emails` or
@@ -158,6 +160,7 @@ file) but can't read its contents — say, you only get a link or a file
 reference — tell the user what you found and that you couldn't read it, then
 stop. Never guess the values.
 
-If a fetch returns 0, broaden the request, switch legs (`vec:false` ↔ hybrid),
-switch collection, or widen the scope — within the ~5-empty limit above. Still nothing → say so plainly,
+If a fetch returns 0, broaden the request, switch legs (`vec:false` ↔ hybrid;
+`search` ↔ `query` on a server without the arms), switch collection, or widen
+the scope — within the ~5-empty limit above. Still nothing → say so plainly,
 with what you tried: *"Brains has no page matching X."* Don't fabricate.

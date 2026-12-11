@@ -1751,8 +1751,14 @@ for (const signal of [
 assert(!readSkillNormalized.includes("gmail-inbox `query_emails`"), "brains-read names `query_emails` for Gmail; the gmail action is `search_emails`");
 // The `query` tool is deprecated in favour of the per-collection tools. The authored read paths
 // (core.md, brains-read) must route to `query_pages` and friends, never to `query`.
-assert(!core.includes("`query`"), "core.md names the deprecated `query` tool; use `query_pages`");
-assert(!/`query type=|`search` ↔ `query`/.test(readSkillNormalized), "brains-read routes to the deprecated `query` tool");
+// brains-read keeps `query` only as the fallback for a server without the arms.
+assert(!/`query[` ]/.test(core), "core.md names the deprecated `query` tool; use `query_pages`");
+for (const signal of [
+  "When the arms are listed, do not call `query`: it is deprecated.",
+  "Find the install's read action with `query_pages type=integration_action text=\"<intent>\"` (on a server without the arms: `query type=integration_action",
+]) {
+  assert(readSkillNormalized.includes(signal), `brains-read is missing the query_pages routing: ${signal}`);
+}
 const OUTLOOK_PERSONAL_CAVEAT =
   "`search_messages` to find mail (Microsoft 365 accounts only; on an outlook.com or hotmail.com account use `query_emails` or `list_messages` on one folder)";
 assert(
