@@ -17,6 +17,7 @@
 // /tmp/brains-claude-test/hooks via BRAINS_STATE_DIR so this test never
 // writes into the real plugin data dir.
 
+import "../no-banners.ts";
 import { spawn } from "node:child_process";
 import { mkdirSync, copyFileSync } from "node:fs";
 import { join, resolve } from "node:path";
