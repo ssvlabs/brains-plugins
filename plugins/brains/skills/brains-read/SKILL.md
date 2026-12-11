@@ -87,8 +87,8 @@ before the cutoff). Treat any other field as informational, not as contract.
 If `query_pages` / `query_rows` / `query_boards` / `query_mini_sites` are not in
 the tool list, the server predates this protocol — fall back to `query` (ranked
 across all collections at once) and `search` (pages, keyword — note it takes
-`query=`, not `text=`). When the arms are listed, do not call `query`: it is
-deprecated.
+`query=`, not `text=`). When the arms are listed, use them for ranked reads, not
+the deprecated `query`.
 
 ## The one gotcha
 

@@ -1754,7 +1754,7 @@ assert(!readSkillNormalized.includes("gmail-inbox `query_emails`"), "brains-read
 // brains-read keeps `query` only as the fallback for a server without the arms.
 assert(!/`query[` ]/.test(core), "core.md names the deprecated `query` tool; use `query_pages`");
 for (const signal of [
-  "When the arms are listed, do not call `query`: it is deprecated.",
+  "When the arms are listed, use them for ranked reads, not the deprecated `query`.",
   "Find the install's read action with `query_pages type=integration_action text=\"<intent>\"` (on a server without the arms: `query type=integration_action",
 ]) {
   assert(readSkillNormalized.includes(signal), `brains-read is missing the query_pages routing: ${signal}`);
