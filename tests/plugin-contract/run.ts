@@ -1384,13 +1384,13 @@ if (!claudeOnPath) {
   }
 }
 
-assert(core.includes("<!-- brains:core:start v=8 -->"), "core marker must be v8");
+assert(core.includes("<!-- brains:core:start v=9 -->"), "core marker must be v9");
 for (const signal of [
   "Query brains reflexively",
   "list_calendar_events",
   "calendar page update time is not event time",
   "`search` for exact terms",
-  "`query` for conceptual requests",
+  "`query_pages` for conceptual requests",
   "`get_page` only after",
   "fetch_from_integration",
   // Live recovery is provider-neutral: installs (Outlook, OneDrive, …) are not served by
@@ -1469,7 +1469,7 @@ const CORE_CAPTURE_REGION = [
 // markers: text above the start marker or below the end marker is injected just the same. The marker
 // line is inside the pin, so the v= bump both suites assert stays part of the same edit.
 const CORE_BODY = [
-  "<!-- brains:core:start v=8 -->",
+  "<!-- brains:core:start v=9 -->",
   "# brains — your memory layer",
   "",
   "You have a memory layer called **brains** (the `brains` MCP server). It holds the",
@@ -1483,10 +1483,10 @@ const CORE_BODY = [
   "explicit memory opt-out, or when brains is unavailable.",
   "",
   "**Use the cheapest useful read.** Cache `whoami` and `list_integrations` once",
-  "per session. Use `list_pages` for recents, `search` for exact terms, `query` for",
-  "conceptual requests, and `get_page` only after a result supplies a slug. If",
-  "expected mail, calendar or file data is missing, pull it live",
-  "(Gmail/Calendar/Drive: `fetch_from_integration`; Outlook, OneDrive, other",
+  "per session. Use `list_pages` for recents, `search` for exact terms,",
+  "`query_pages` for conceptual requests, and `get_page` only after a result",
+  "supplies a slug. If expected mail, calendar or file data is missing, pull it",
+  "live (Gmail/Calendar/Drive: `fetch_from_integration`; Outlook, OneDrive, other",
   "installs: read actions via `act_on_integration`), then re-read. After ~5 empty",
   "live searches for one fact, stop and report what you tried. If you find the",
   "source but can't read it, say what you found and stop. Never guess. Chain",
@@ -1749,6 +1749,10 @@ for (const signal of [
   assert(readSkillNormalized.includes(signal), `brains-read is missing live-search signal: ${signal}`);
 }
 assert(!readSkillNormalized.includes("gmail-inbox `query_emails`"), "brains-read names `query_emails` for Gmail; the gmail action is `search_emails`");
+// The `query` tool is deprecated in favour of the per-collection tools. The authored read paths
+// (core.md, brains-read) must route to `query_pages` and friends, never to `query`.
+assert(!core.includes("`query`"), "core.md names the deprecated `query` tool; use `query_pages`");
+assert(!/`query type=|`search` ↔ `query`/.test(readSkillNormalized), "brains-read routes to the deprecated `query` tool");
 const OUTLOOK_PERSONAL_CAVEAT =
   "`search_messages` to find mail (Microsoft 365 accounts only; on an outlook.com or hotmail.com account use `query_emails` or `list_messages` on one folder)";
 assert(
