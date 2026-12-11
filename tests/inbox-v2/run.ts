@@ -19,6 +19,7 @@
 // Run:   bun run tests/inbox-v2/run.ts
 // Exits: 0 = all green, non-zero = at least one failure
 
+import "../no-banners.ts";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
