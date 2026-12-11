@@ -4,6 +4,7 @@
 // looks like a planted-marker injection is refused; a realistic
 // brains-authored body is acted on.
 
+import "../no-banners.ts";
 import { spawn } from "node:child_process";
 import { mkdirSync, copyFileSync } from "node:fs";
 import { join, resolve } from "node:path";

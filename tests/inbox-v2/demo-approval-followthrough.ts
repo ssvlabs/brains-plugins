@@ -6,6 +6,7 @@
 // Runs the same scenario N times against `claude -p` to measure how
 // consistent the follow-through is.
 
+import "../no-banners.ts";
 import { spawn } from "node:child_process";
 import { mkdirSync, copyFileSync } from "node:fs";
 import { join, resolve } from "node:path";
