@@ -471,11 +471,17 @@ _brains_snapshot() {
 # Sets BRAINS_CRED_CONFIG on success. Returns 1 without leaving a config behind
 # on failure, so a caller can tell "could not present a credential" from
 # "presented one and was refused".
+#
+# A backgrounded subshell shares $$ with the hook, whose EXIT trap removes
+# r.$$.cfg; one that resolves again sets its own suffix first. Assigned here so
+# the environment cannot choose a path component.
+_brains_cfg_suffix="cfg"
+_brains_expired_final=0
 _brains_write_config() {   # source-kind, locator, store-file(optional)
   local kind locator store cfgdir cfg rc
   kind="$1"; locator="${2:-}"; store="${3:-}"
   [ -n "$BRAINS_CRED_TMP" ] || return 1
-  cfgdir="$BRAINS_CRED_TMP/r.$$.cfg"
+  cfgdir="$BRAINS_CRED_TMP/r.$$.$_brains_cfg_suffix"
   ( umask 077; mkdir -p "$cfgdir" ) 2>/dev/null || return 1
   cfg="$cfgdir/curl.conf"
   ( umask 077
@@ -817,7 +823,7 @@ brains_health_begin() {   # capability, url
 }
 
 brains_health_apply() {   # capability, url, generation, outcome
-  local cap url gen outcome d a
+  local cap url gen outcome d a s
   cap="$1"; url="$2"; gen="$3"; outcome="$4"
   case "$gen" in ''|*[!0-9]*|0) return 0 ;; esac
   d=$(_brains_health_dir "$cap" "$url")
@@ -827,6 +833,12 @@ brains_health_apply() {   # capability, url, generation, outcome
   [ -f "$d/applied" ] && read -r a <"$d/applied" 2>/dev/null
   case "$a" in ''|*[!0-9]*) a=0 ;; esac
   if [ "$gen" -gt "$a" ]; then
+    # A refusal on record outlasts an expired answer; any other answer replaces
+    # it. Otherwise each prompt's first answer would hide the sign-in note for
+    # as long as nothing renews the sign-in.
+    s=""
+    [ -f "$d/state" ] && read -r s <"$d/state" 2>/dev/null
+    [ "$outcome" = "expired" ] && [ "$s" = "rejected" ] && outcome="rejected"
     printf '%s' "$outcome" >"$d/state.tmp" 2>/dev/null && mv -f "$d/state.tmp" "$d/state" 2>/dev/null
     printf '%s' "$gen" >"$d/applied" 2>/dev/null
     # A healthy result re-arms the signals this success actually disproves, and
@@ -956,6 +968,7 @@ brains_capture_signal() {
     [ "$cap" = "ingest" ] && url="$BRAINS_URL_INGEST" || url="$BRAINS_URL_INBOX"
     [ "$cap" = "ingest" ] && label="Conversation capture" || label="The brains inbox"
     state=$(brains_health_state "$cap" "$url")
+    # `expired` has no case on purpose: the client renews that sign-in itself.
     case "$state" in
       rejected)
         if [ -z "$step" ]; then
@@ -999,6 +1012,7 @@ BRAINS_HTTP_CODE=""
 BRAINS_HTTP_BODY=""
 BRAINS_HTTP_OK=0
 BRAINS_HTTP_BLOCKED=0
+BRAINS_HTTP_EXPIRED=0
 
 brains_request() {
   local rc
@@ -1013,6 +1027,7 @@ _brains_request_impl() {
   local cap url gen resp crc code body outcome origin
   cap="$1"; url="$2"; shift 2
   BRAINS_HTTP_CODE=""; BRAINS_HTTP_BODY=""; BRAINS_HTTP_OK=0; BRAINS_HTTP_BLOCKED=0
+  BRAINS_HTTP_EXPIRED=0
 
   [ "$BRAINS_CRED_STATE" = "ok" ] || return 1
   [ -n "$BRAINS_CRED_CONFIG" ] && [ -s "$BRAINS_CRED_CONFIG" ] || return 1
@@ -1061,6 +1076,16 @@ _brains_request_impl() {
     000) outcome="unreachable" ;;
     *) outcome="error" ;;
   esac
+  # Claude Code renews its own sign-in on its next request to the server, so a
+  # token past its life is not a sign-out. Only that store: nothing renews an
+  # explicitly configured token.
+  if [ "$code" = "401" ] && [ "$BRAINS_CRED_SOURCE" = "claude-oauth" ] &&
+     printf '%s' "$body" | jq -e '.error == "token expired"' >/dev/null 2>&1; then
+    BRAINS_HTTP_EXPIRED=1
+    # The turn hook's one retry asks for the refusal instead: nothing renewed
+    # the sign-in, and the note must come from this request's own generation.
+    [ "$_brains_expired_final" = "1" ] || outcome="expired"
+  fi
   brains_health_apply "$cap" "$url" "$gen" "$outcome"
   [ "$BRAINS_HTTP_OK" = "1" ] || return 1
   return 0

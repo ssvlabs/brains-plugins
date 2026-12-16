@@ -208,11 +208,15 @@ if ! brains_request inbox "$ENDPOINT?session_id=$SESSION&source=$MODE&mode=$MODE
   # A refused credential used to be indistinguishable from an empty inbox: the
   # old code discarded the status, and an empty body was read as "nothing to
   # do". Name the difference, so a revocation is visible the day it happens.
-  case "${BRAINS_HTTP_CODE:-}" in
-    401|403) log "inbox rejected: status=$BRAINS_HTTP_CODE source=$BRAINS_CRED_SOURCE" ;;
-    ''|000)  log "fetch failed" ;;
-    *)       log "inbox error: status=$BRAINS_HTTP_CODE" ;;
-  esac
+  if [ "$BRAINS_HTTP_EXPIRED" = "1" ]; then
+    log "inbox expired: status=$BRAINS_HTTP_CODE source=$BRAINS_CRED_SOURCE"
+  else
+    case "${BRAINS_HTTP_CODE:-}" in
+      401|403) log "inbox rejected: status=$BRAINS_HTTP_CODE source=$BRAINS_CRED_SOURCE" ;;
+      ''|000)  log "fetch failed" ;;
+      *)       log "inbox error: status=$BRAINS_HTTP_CODE" ;;
+    esac
+  fi
   [ "$BRAINS_HTTP_BLOCKED" = "1" ] && log "inbox blocked: endpoint origin does not match the signed-in server"
   exit 0
 fi

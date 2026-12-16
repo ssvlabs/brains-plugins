@@ -6,7 +6,10 @@
     "name": "brains (ssvlabs)"
   },
   "homepage": "https://mybrains.ai",
-  "hooks": "./hooks/claude-hooks.json",
+  "hooks": [
+    "./hooks/claude-hooks.json",
+    "./hooks/claude-keepalive-hooks.json"
+  ],
   "userConfig": {
     "token": {
       "type": "string",
