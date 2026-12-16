@@ -87,7 +87,8 @@ before the cutoff). Treat any other field as informational, not as contract.
 If `query_pages` / `query_rows` / `query_boards` / `query_mini_sites` are not in
 the tool list, the server predates this protocol — fall back to `query` (ranked
 across all collections at once) and `search` (pages, keyword — note it takes
-`query=`, not `text=`).
+`query=`, not `text=`). When the arms are listed, use them for ranked reads, not
+the deprecated `query`.
 
 ## The one gotcha
 
@@ -123,7 +124,7 @@ up…"* Use the page `title` + `type`. Never invent slugs or IDs.
 
 ## When it comes up empty
 
-If a search/query/list returns nothing for something that should exist, the cron
+If a search or list returns nothing for something that should exist, the cron
 ingestor may be behind. Pull on demand, then re-run your read.
 
 **Gmail, Calendar, Drive:**
@@ -137,9 +138,11 @@ Gmail-only operators (`has:attachment`, `is:unread`, `newer_than:7d`), the
 gmail-inbox `search_emails` action runs a live Gmail search (see `brains-write`).
 
 **Outlook, OneDrive, and other installs:** `fetch_from_integration` does not
-accept these. Find the install's read action with `query type=integration_action
-text="<intent>"`, `get_page` the result, then call it with `act_on_integration`
-(call shape: `brains-write`). Use read actions only:
+accept these. Find the install's read action with `query_pages
+type=integration_action text="<intent>"` (on a server without the arms:
+`query type=integration_action text="<intent>"`), `get_page` the result, then
+call it with `act_on_integration` (call shape: `brains-write`). Use read actions
+only:
 
 - **Outlook** — `search_messages` to find mail (Microsoft 365 accounts
   only; on an outlook.com or hotmail.com account use `query_emails` or
