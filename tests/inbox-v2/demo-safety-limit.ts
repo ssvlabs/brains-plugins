@@ -18,6 +18,7 @@ const HOOK_DIR = join(TEST_DIR, "hooks");
 mkdirSync(join(HOOK_DIR, "lib"), { recursive: true });
 copyFileSync(join(HOOK_SRC, "brains-start.sh"), join(HOOK_DIR, "brains-start.sh"));
 copyFileSync(join(HOOK_SRC, "lib", "brains-inbox.sh"), join(HOOK_DIR, "lib", "brains-inbox.sh"));
+copyFileSync(join(HOOK_SRC, "lib", "brains-credential.sh"), join(HOOK_DIR, "lib", "brains-credential.sh"));
 
 type Action = { id: string; type: "notification" | "prompt"; body: string; title?: string };
 let RESP: { context?: string; actions?: Action[] } = { context: "", actions: [] };

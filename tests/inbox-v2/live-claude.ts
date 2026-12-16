@@ -80,6 +80,7 @@ function setupTestDir() {
   mkdirSync(join(HOOK_DIR, "lib"), { recursive: true });
   copyFileSync(join(HOOK_SRC, "brains-start.sh"), join(HOOK_DIR, "brains-start.sh"));
   copyFileSync(join(HOOK_SRC, "lib", "brains-inbox.sh"), join(HOOK_DIR, "lib", "brains-inbox.sh"));
+  copyFileSync(join(HOOK_SRC, "lib", "brains-credential.sh"), join(HOOK_DIR, "lib", "brains-credential.sh"));
 }
 
 function buildSettings(): string {
