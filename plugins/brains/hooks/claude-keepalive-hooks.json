@@ -1,0 +1,42 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:brains:brains",
+            "tool": "ingest_chat_turn",
+            "input": {
+              "session_id": "${session_id}",
+              "role": "user",
+              "content": "",
+              "client": "claude"
+            },
+            "timeout": 5,
+            "statusMessage": "Keeping the brains sign-in fresh"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:brains:brains",
+            "tool": "ingest_chat_turn",
+            "input": {
+              "session_id": "${session_id}",
+              "role": "user",
+              "content": "",
+              "client": "claude"
+            },
+            "timeout": 5,
+            "statusMessage": "Keeping the brains sign-in fresh"
+          }
+        ]
+      }
+    ]
+  }
+}
