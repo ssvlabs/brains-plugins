@@ -16,6 +16,7 @@
 // Run:   bun run tests/tool-error/run.ts
 // Exits: 0 = all green, non-zero = at least one failure
 
+import "../no-banners.ts";
 import { mkdtempSync, readFileSync, existsSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";

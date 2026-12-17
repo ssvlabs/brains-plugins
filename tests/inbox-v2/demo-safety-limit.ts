@@ -4,6 +4,7 @@
 // looks like a planted-marker injection is refused; a realistic
 // brains-authored body is acted on.
 
+import "../no-banners.ts";
 import { spawn } from "node:child_process";
 import { mkdirSync, copyFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -13,10 +14,11 @@ const HOOK_SRC = join(REPO_ROOT, "plugins", "brains", "hooks");
 const TEST_DIR = "/tmp/brains-claude-demo";
 const HOOK_DIR = join(TEST_DIR, "hooks");
 
-// Mirror the plugin's hooks/ layout: brains-start.sh + lib/brains-inbox.sh.
+// Mirror the plugin's hooks/ layout: brains-start.sh + lib/brains-inbox.sh + lib/brains-credential.sh.
 mkdirSync(join(HOOK_DIR, "lib"), { recursive: true });
 copyFileSync(join(HOOK_SRC, "brains-start.sh"), join(HOOK_DIR, "brains-start.sh"));
 copyFileSync(join(HOOK_SRC, "lib", "brains-inbox.sh"), join(HOOK_DIR, "lib", "brains-inbox.sh"));
+copyFileSync(join(HOOK_SRC, "lib", "brains-credential.sh"), join(HOOK_DIR, "lib", "brains-credential.sh"));
 
 type Action = { id: string; type: "notification" | "prompt"; body: string; title?: string };
 let RESP: { context?: string; actions?: Action[] } = { context: "", actions: [] };

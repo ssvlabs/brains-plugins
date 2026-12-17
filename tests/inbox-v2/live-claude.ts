@@ -17,6 +17,7 @@
 // /tmp/brains-claude-test/hooks via BRAINS_STATE_DIR so this test never
 // writes into the real plugin data dir.
 
+import "../no-banners.ts";
 import { spawn } from "node:child_process";
 import { mkdirSync, copyFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -73,12 +74,13 @@ class Stub {
 // -----------------------------------------------------------------------------
 
 function setupTestDir() {
-  // Mirror the plugin's hooks/ layout: brains-start.sh + lib/brains-inbox.sh.
+  // Mirror the plugin's hooks/ layout: brains-start.sh + lib/brains-inbox.sh + lib/brains-credential.sh.
   // brains-start.sh resolves the lib relative to its own dir, so the lib must
   // live in a sibling lib/ subdir. rely on cp preserving mode (the +x bit).
   mkdirSync(join(HOOK_DIR, "lib"), { recursive: true });
   copyFileSync(join(HOOK_SRC, "brains-start.sh"), join(HOOK_DIR, "brains-start.sh"));
   copyFileSync(join(HOOK_SRC, "lib", "brains-inbox.sh"), join(HOOK_DIR, "lib", "brains-inbox.sh"));
+  copyFileSync(join(HOOK_SRC, "lib", "brains-credential.sh"), join(HOOK_DIR, "lib", "brains-credential.sh"));
 }
 
 function buildSettings(): string {

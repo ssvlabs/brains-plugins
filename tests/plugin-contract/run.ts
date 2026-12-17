@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 
+import "../no-banners.ts";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";

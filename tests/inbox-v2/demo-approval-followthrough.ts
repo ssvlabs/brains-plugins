@@ -6,6 +6,7 @@
 // Runs the same scenario N times against `claude -p` to measure how
 // consistent the follow-through is.
 
+import "../no-banners.ts";
 import { spawn } from "node:child_process";
 import { mkdirSync, copyFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -16,10 +17,11 @@ const TEST_DIR = "/tmp/brains-claude-followthrough";
 const HOOK_DIR = join(TEST_DIR, "hooks");
 const RUNS = 5;
 
-// Mirror the plugin's hooks/ layout: brains-start.sh + lib/brains-inbox.sh.
+// Mirror the plugin's hooks/ layout: brains-start.sh + lib/brains-inbox.sh + lib/brains-credential.sh.
 mkdirSync(join(HOOK_DIR, "lib"), { recursive: true });
 copyFileSync(join(HOOK_SRC, "brains-start.sh"), join(HOOK_DIR, "brains-start.sh"));
 copyFileSync(join(HOOK_SRC, "lib", "brains-inbox.sh"), join(HOOK_DIR, "lib", "brains-inbox.sh"));
+copyFileSync(join(HOOK_SRC, "lib", "brains-credential.sh"), join(HOOK_DIR, "lib", "brains-credential.sh"));
 
 type Action = { id: string; type: "notification" | "prompt"; body: string };
 let RESP: { context?: string; actions?: Action[] } = { context: "", actions: [] };

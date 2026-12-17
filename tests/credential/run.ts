@@ -15,6 +15,7 @@
 //
 // Run:   bun run tests/credential/run.ts
 
+import "../no-banners.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
