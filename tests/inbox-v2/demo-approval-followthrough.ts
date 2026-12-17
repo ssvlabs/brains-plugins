@@ -17,7 +17,7 @@ const TEST_DIR = "/tmp/brains-claude-followthrough";
 const HOOK_DIR = join(TEST_DIR, "hooks");
 const RUNS = 5;
 
-// Mirror the plugin's hooks/ layout: brains-start.sh + lib/brains-inbox.sh.
+// Mirror the plugin's hooks/ layout: brains-start.sh + lib/brains-inbox.sh + lib/brains-credential.sh.
 mkdirSync(join(HOOK_DIR, "lib"), { recursive: true });
 copyFileSync(join(HOOK_SRC, "brains-start.sh"), join(HOOK_DIR, "brains-start.sh"));
 copyFileSync(join(HOOK_SRC, "lib", "brains-inbox.sh"), join(HOOK_DIR, "lib", "brains-inbox.sh"));

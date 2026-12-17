@@ -74,7 +74,7 @@ class Stub {
 // -----------------------------------------------------------------------------
 
 function setupTestDir() {
-  // Mirror the plugin's hooks/ layout: brains-start.sh + lib/brains-inbox.sh.
+  // Mirror the plugin's hooks/ layout: brains-start.sh + lib/brains-inbox.sh + lib/brains-credential.sh.
   // brains-start.sh resolves the lib relative to its own dir, so the lib must
   // live in a sibling lib/ subdir. rely on cp preserving mode (the +x bit).
   mkdirSync(join(HOOK_DIR, "lib"), { recursive: true });
