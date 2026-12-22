@@ -127,10 +127,15 @@ grep -qF "$anchor" "$gate" || { echo "GATE ANCHOR MISS — update scripts/mutati
 awk -v a="$anchor" '{ if (index($0, a)) print "  for (const m of MUTATIONS.slice(0, 0)) {"; else print }' \
   "$gate" > "$gate.tmp" && mv "$gate.tmp" "$gate"
 # Fail fast: a mutant only has to be killed once, and most are killed early.
-out=$(cd "$dir" && BRAINS_FAIL_FAST=1 bun run tests/credential/run.ts 2>&1)
+case "$file" in
+  *brains-unsent.sh|*brains-turn.sh) first=unsent; second=credential ;;
+  *) first=credential; second=unsent ;;
+esac
+out=$(cd "$dir" && BRAINS_FAIL_FAST=1 bun run "tests/$first/run.ts" 2>&1)
 killers=$(printf '%s' "$out" | grep '  FAIL' | sed 's/^ *FAIL  //; s/ — .*//')
 if [ -z "$killers" ]; then
-  out2=$(cd "$dir" && BRAINS_FAIL_FAST=1 bun run tests/inbox-v2/run.ts 2>&1; \
+  out2=$(cd "$dir" && BRAINS_FAIL_FAST=1 bun run "tests/$second/run.ts" 2>&1; \
+         cd "$dir" && BRAINS_FAIL_FAST=1 bun run tests/inbox-v2/run.ts 2>&1; \
          cd "$dir" && BRAINS_FAIL_FAST=1 bun run tests/tool-error/run.ts 2>&1)
   killers=$(printf '%s' "$out2" | grep -iE '^\s*(FAIL|✗)' | head -3)
 fi

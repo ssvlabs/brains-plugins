@@ -34,6 +34,7 @@ BASE="${BASE%/}"
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB="$HOOK_DIR/lib/brains-inbox.sh"
 CRED_LIB="$HOOK_DIR/lib/brains-credential.sh"
+UNSENT_LIB="$HOOK_DIR/lib/brains-unsent.sh"
 
 INPUT=$(cat)
 SESSION=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
@@ -41,6 +42,7 @@ SESSION=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 
 PROMPT=$(printf '%s' "$INPUT" | jq -r '.prompt // empty' 2>/dev/null)
 TRANSCRIPT=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null)
+PROMPT_ID=$(printf '%s' "$INPUT" | jq -r '.prompt_id // empty' 2>/dev/null)
 LAST_ASSISTANT=$(printf '%s' "$INPUT" | jq -r '.last_assistant_message // empty' 2>/dev/null)
 
 STATE_DIR="${BRAINS_STATE_DIR:-${PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-$HOME/.claude/brains}}}"
@@ -78,6 +80,8 @@ fi
 [ -r "$CRED_LIB" ] || exit 0
 # shellcheck source=lib/brains-credential.sh
 . "$CRED_LIB" || exit 0
+# shellcheck source=lib/brains-unsent.sh
+. "$UNSENT_LIB" || exit 0
 
 BRAINS_CRED_CLIENT="$CLIENT"
 # The endpoint set comes from the resolver so both hooks agree on which URLs
@@ -112,16 +116,26 @@ capture_log() {  # role, outcome
   log "capture $role: $outcome status=${BRAINS_HTTP_CODE:-none} source=$BRAINS_CRED_SOURCE"
 }
 
+# The request body, from the turn's text on stdin: an argument has a size limit
+# that a long turn passes, and other users can read it in the process list.
+ingest_payload() {  # session, role, turn id, time
+  jq -Rsc --arg s "$1" --arg r "$2" --arg id "${3:-}" --arg ts "${4:-}" --arg client "$CLIENT" \
+    '{session_id:$s, role:$r, content:., client:$client, client_type:"cli"}
+     + (if $id == "" then {} else {turn_id:$id, ts:$ts} end)'
+}
+
 ingest_once() {  # payload; sets _outcome
-  # An explicit ceiling on top of the resolver's default: the request is
-  # backgrounded, and an unbounded one would linger instead of exiting.
-  if brains_request ingest "$BRAINS_URL_INGEST" --max-time 5 \
-       -X POST -H "Content-Type: application/json" -d "$1"; then
+  # An explicit ceiling: the request is backgrounded, and an unbounded one would
+  # linger instead of exiting. It is far above a normal answer, because a request
+  # given up on early may still be stored.
+  if brains_request ingest "$BRAINS_URL_INGEST" --max-time 20 \
+       -X POST -H "Content-Type: application/json" --data-binary @- < <(printf '%s' "$1"); then
     _outcome="ok"
   elif [ "$BRAINS_HTTP_BLOCKED" = "1" ]; then
     _outcome="blocked"
   elif [ "$BRAINS_HTTP_EXPIRED" = "1" ]; then
     _outcome="expired"
+    [ "$_ingest_renewed" = "1" ] && _outcome="rejected"
   else
     case "${BRAINS_HTTP_CODE:-}" in
       401|403) _outcome="rejected" ;;
@@ -137,32 +151,44 @@ ingest_once() {  # payload; sets _outcome
 # that, then the store is read again. Still expired means nothing renewed it,
 # and that is recorded as a refusal so the sign-in note is raised; it stays
 # raised until an answer other than expired replaces the record.
+_ingest_renewed=0
+ingest_renew() {
+  local before
+  before=$(unsent_fingerprint)
+  # A directory of its own: the hook's exit removes the one it resolved into.
+  _brains_cfg_suffix="retry.$RANDOM"
+  sleep 6
+  brains_resolve_credential "$BASE" || return 1
+  _brains_expired_final=1
+  _ingest_renewed=1
+  _unsent_fp=$(unsent_fingerprint)
+  # With no account on record for the old token, the renewal itself is what ties
+  # the two together. With one, the accounts are compared.
+  [ -n "$(_unsent_account_of "$before")" ] || _unsent_renewed_from="$before"
+  return 0
+}
+
+# A turn without a record: sent now, and not again later.
 ingest_send() {  # role, payload
   ingest_once "$2"
   if [ "$_outcome" != "expired" ]; then
     capture_log "$1" "$_outcome"
     return 0
   fi
-  # A directory of its own: the hook's exit removes the one it resolved into.
-  _brains_cfg_suffix="retry.$RANDOM"
-  sleep 6
-  brains_resolve_credential "$BASE" || { capture_log "$1" expired; return 0; }
-  _brains_expired_final=1
+  ingest_renew || { capture_log "$1" expired; return 0; }
   ingest_once "$2"
   if [ "$_outcome" = "ok" ]; then
     log "capture $1: ok after renewal status=${BRAINS_HTTP_CODE:-none} source=$BRAINS_CRED_SOURCE"
   else
-    [ "$_outcome" = "expired" ] && _outcome="rejected"
     capture_log "$1" "$_outcome"
   fi
 }
 
 ingest() {  # role, content
-  local role content payload
+  local role content record
   role="$1"; content="$2"
   [ -z "$content" ] && return 0
-  payload=$(jq -nc --arg s "$SESSION" --arg r "$role" --arg c "$content" --arg client "$CLIENT" \
-    '{session_id:$s, role:$r, content:$c, client:$client, client_type:"cli"}')
+  record=$(unsent_add "$SESSION" "$PROMPT_ID" "$TRANSCRIPT" "$role" "$content")
   # Fire-and-forget, so this request outlives the hook. It takes its own lease
   # on the credential first — the hook's exit would otherwise remove the config
   # while curl was still starting up, and the POST would go out unauthenticated.
@@ -170,8 +196,13 @@ ingest() {  # role, content
   # does not wait out the retry.
   _lease=$(brains_cred_lease) || return 0
   ( BRAINS_CRED_CONFIG="$_lease"
-    trap 'brains_cred_return "$BRAINS_CRED_CONFIG"' EXIT
-    ingest_send "$role" "$payload"
+    trap 'unsent_unlock; brains_cred_return "$BRAINS_CRED_CONFIG"' EXIT
+    if [ -n "$record" ]; then
+      unsent_send "$record" "$content"
+    else
+      ingest_send "$role" "$(printf '%s' "$content" | ingest_payload "$SESSION" "$role")"
+    fi
+    unsent_unlock
     brains_cred_return "$BRAINS_CRED_CONFIG" ) >/dev/null 2>&1 &
 }
 
@@ -185,12 +216,13 @@ elif [ -n "$LAST_ASSISTANT" ] || [ -n "$TRANSCRIPT" ]; then
   # ---- Stop: ingest the last assistant text block, drain notifications ------
   ACTIVE=$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null)
   [ "$ACTIVE" = "true" ] && exit 0
-  CONTENT=""
-  if [ -f "$TRANSCRIPT" ]; then
+  # The transcript is the fallback: it can be hundreds of megabytes, and this
+  # part of the hook holds up the session.
+  CONTENT="$LAST_ASSISTANT"
+  if [ -z "$CONTENT" ] && [ -f "$TRANSCRIPT" ]; then
     CONTENT=$(jq -rs '[.[] | select(.type=="assistant") | .message.content[]? | select(.type=="text") | .text] | last // ""' \
       "$TRANSCRIPT" 2>/dev/null)
   fi
-  [ -z "$CONTENT" ] && CONTENT="$LAST_ASSISTANT"
   ingest assistant "$CONTENT"
 
   [ -x "$LIB" ] && "$LIB" stop "$SESSION"

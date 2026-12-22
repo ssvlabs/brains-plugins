@@ -59,6 +59,8 @@ fi
 if [ -r "$CRED_LIB" ]; then
   # shellcheck source=lib/brains-credential.sh
   . "$CRED_LIB" 2>/dev/null && brains_cred_prune_tmp
+  # shellcheck source=lib/brains-unsent.sh
+  . "$HOOK_DIR/lib/brains-unsent.sh" 2>/dev/null && unsent_prune
 fi
 
 # 5. Inbox engine (device report + full inbox + ack). Emits its own context,

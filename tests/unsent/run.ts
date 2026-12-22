@@ -1,0 +1,398 @@
+#!/usr/bin/env bun
+// Contract test for turns the server has not confirmed (plugins/brains/hooks/lib/brains-unsent.sh).
+//
+// Drives the REAL brains-turn.sh with real curl against a server that behaves like the real one:
+// a turn id is stored once per account and session, and without turn ids only a repeat of the last
+// stored turn is recognised. Each case owns its server, state directory and transcript, so the
+// cases run at the same time. Nothing here can reach a real endpoint or read a real keychain.
+//
+// Run:   bun run tests/unsent/run.ts [name filter]
+// BRAINS_TEST_HOOKS=<dir> runs another copy of the hooks, for example an older version.
+// BRAINS_TEST_BASH=<path> runs them with another bash.
+
+import "../no-banners.ts";
+import { spawn } from "node:child_process";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const SHIPPED = process.env.BRAINS_TEST_HOOKS ?? resolve(import.meta.dir, "..", "..", "plugins", "brains", "hooks");
+const BASH = process.env.BRAINS_TEST_BASH ?? "bash";
+const root = mkdtempSync(join(tmpdir(), "brains-unsent-"));
+// The cases run a copy whose two real waits are shorter; nothing else differs.
+const HOOKS = join(root, "brains", "hooks");
+cpSync(join(SHIPPED, ".."), join(root, "brains"), { recursive: true });
+if (!process.env.BRAINS_TEST_HOOKS) {
+  const file = join(HOOKS, "brains-turn.sh");
+  let source = readFileSync(file, "utf8");
+  for (const [real, short] of [["--max-time 20 ", "--max-time 4 "], ["  sleep 6\n", "  sleep 3\n"]]) {
+    if (source.split(real).length !== 2) throw new Error(`the wait ${JSON.stringify(real)} moved; update this suite`);
+    source = source.replace(real, short);
+  }
+  writeFileSync(file, source);
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type Turn = { session: string; role: string; content: string; id?: string; ts?: string };
+type Answer = "ok" | "stall" | "hang" | "store-then-stall" | number;
+
+class Rig {
+  dir: string; state: string; store: string;
+  stored: Record<string, Turn[]> = {};      // account -> turns, in stored order
+  requests: { auth: string; body: any; answer: Answer }[] = [];
+  accounts: Record<string, string> = {};    // token -> account
+  expired = new Set<string>();
+  knowsIds = true;
+  answer: (body: any) => Answer = () => "ok";
+  problems: string[] = [];
+  hooks = HOOKS;
+  private server?: ReturnType<typeof Bun.serve>;
+  port = 0;
+  private prompts = 0;
+
+  constructor(name: string) {
+    this.dir = join(root, name);
+    this.state = join(this.dir, "state");
+    this.store = join(this.dir, "store.json");
+    mkdirSync(this.state, { recursive: true });
+    this.up();
+    this.signIn("tok-a1", "alice");
+  }
+  up() {
+    this.server = Bun.serve({ port: this.port, hostname: "127.0.0.1", idleTimeout: 60, fetch: (r) => this.handle(r) });
+    this.port = this.server.port!;
+  }
+  async down() { await this.server?.stop(true); this.server = undefined; }
+  signIn(token: string, account?: string) {
+    if (account) this.accounts[token] = account;
+    writeFileSync(this.store, JSON.stringify(token === "" ? { mcpOAuth: {} } : {
+      mcpOAuth: { "plugin:brains:brains|h": { accessToken: token, serverUrl: `http://127.0.0.1:${this.port}/mcp`, serverName: "plugin:brains:brains" } },
+    }));
+  }
+  private async handle(req: Request): Promise<Response> {
+    if (new URL(req.url).pathname !== "/ingest/claude") return Response.json({ actions: [] });
+    const token = (req.headers.get("authorization") ?? "").replace("Bearer ", "");
+    const body = await req.json() as any;
+    if (this.expired.has(token)) {
+      this.requests.push({ auth: token, body, answer: 401 });
+      return Response.json({ error: "token expired" }, { status: 401 });
+    }
+    const account = this.accounts[token];
+    if (!account) return Response.json({ error: "invalid token" }, { status: 401 });
+    if (this.knowsIds && body.probe === true) return Response.json({ ok: true, account: this.key(account) });
+    if (!body.session_id || !body.content) return Response.json({ error: "session_id, role, content required" }, { status: 400 });
+    const answer = this.answer(body);
+    this.requests.push({ auth: token, body, answer });
+    if (typeof answer === "number") return Response.json({ error: "no" }, { status: answer });
+    if (answer === "hang") { await sleep(60_000); return new Response("late"); }
+    if (answer === "stall") { await sleep(8_000); return new Response("late"); }
+    const turns = (this.stored[account] ??= []);
+    const id = this.knowsIds ? body.turn_id : undefined;
+    const last = turns.filter((t) => t.session === body.session_id).at(-1);
+    const ts = body.ts ?? new Date().toISOString();
+    const repeat = (id && turns.some((t) => t.session === body.session_id && t.id === id)) ||
+      (last && !(id && last.id) && last.role === body.role && last.content === body.content &&
+        Math.abs(Date.parse(ts) - Date.parse(last.ts!)) < 30_000);
+    if (!repeat) turns.push({ session: body.session_id, role: body.role, content: body.content, id, ts });
+    if (answer === "store-then-stall") { await sleep(8_000); }
+    return Response.json({ ok: true, page_id: 1, ...(repeat ? { deduped: true } : {}), ...(id ? { account: this.key(account) } : {}) });
+  }
+  key(account: string) { return Buffer.from(account.padEnd(16, "0")).toString("hex").slice(0, 32); }
+
+  transcript(session: string) { return join(this.dir, `${session}.jsonl`); }
+  row(session: string, row: unknown) { appendFileSync(this.transcript(session), JSON.stringify(row) + "\n"); }
+  hook(input: Record<string, unknown>, env: Record<string, string> = {}): Promise<{ ms: number; out: string }> {
+    const t0 = Date.now();
+    return new Promise((done) => {
+      const p = spawn(BASH, [join(this.hooks, "brains-turn.sh")], {
+        env: {
+          PATH: process.env.PATH!, HOME: this.dir, TMPDIR: this.dir, LANG: "en_US.UTF-8",
+          BRAINS_STATE_DIR: this.state, BRAINS_ENDPOINT: `http://127.0.0.1:${this.port}`,
+          BRAINS_CLAUDE_CREDENTIALS_FILE: this.store, CODEX_HOME: join(this.dir, "no-codex"), ...env,
+        },
+      });
+      let out = "";
+      p.stdout.on("data", (d) => { out += d; });
+      p.on("close", () => done({ ms: Date.now() - t0, out }));
+      p.stdin.end(JSON.stringify(input));
+    });
+  }
+  // One prompt and its reply, with the rows the client writes for them.
+  async user(session: string, text: string, o: { row?: unknown; env?: Record<string, string>; noId?: boolean } = {}) {
+    const prompt_id = `00000000-0000-4000-8000-${String(++this.prompts).padStart(12, "0")}`;
+    const r = await this.hook({ session_id: session, transcript_path: this.transcript(session), prompt: text, ...(o.noId ? {} : { prompt_id }) }, o.env);
+    this.row(session, { type: "user", promptId: prompt_id, uuid: crypto.randomUUID(), message: { role: "user", content: o.row ?? text } });
+    return { ...r, prompt_id };
+  }
+  async reply(session: string, prompt_id: string, text: string, o: { env?: Record<string, string> } = {}) {
+    const id = crypto.randomUUID();
+    this.row(session, { type: "assistant", message: { id: `m1-${id}`, content: [{ type: "text", text: "Let me look." }, { type: "tool_use", id: "t", name: "Bash", input: {} }] } });
+    this.row(session, { type: "user", promptId: prompt_id, toolUseResult: {}, message: { role: "user", content: [{ type: "tool_result", content: "x" }] } });
+    this.row(session, { type: "assistant", message: { id, content: [{ type: "text", text }] } });
+    return this.hook({ session_id: session, transcript_path: this.transcript(session), prompt_id, last_assistant_message: text, stop_hook_active: false }, o.env);
+  }
+  async turn(session: string, n: number | string) {
+    const { prompt_id } = await this.user(session, `question ${n}`);
+    await this.idle();
+    await this.reply(session, prompt_id, `answer ${n}`);
+    await this.idle();
+  }
+  records(): string[] {
+    const s = join(this.state, "unsent", "s");
+    return existsSync(s) ? readdirSync(s).flatMap((d) => readdirSync(join(s, d)).filter((f) => /^[0-9]/.test(f)).map((f) => join(s, d, f))) : [];
+  }
+  log() { const p = join(this.state, "brains.log"); return existsSync(p) ? readFileSync(p, "utf8") : ""; }
+  // The background part is over when no sender holds a lock or a credential copy.
+  async idle(limit = 60_000) {
+    const busy = () => {
+      const tmp = join(this.state, "tmp"), s = join(this.state, "unsent", "s");
+      return (existsSync(tmp) && readdirSync(tmp).some((d) => d.includes("lease") || d.includes("retry"))) ||
+        (existsSync(s) && readdirSync(s).some((d) => existsSync(join(s, d, ".lock"))));
+    };
+    const end = Date.now() + limit;
+    await sleep(60);
+    while (Date.now() < end) { if (!busy()) { await sleep(60); if (!busy()) return; } await sleep(40); }
+    this.problems.push("background work did not end");
+  }
+  texts(session: string, account = "alice") { return (this.stored[account] ?? []).filter((t) => t.session === session).map((t) => t.content); }
+  check(name: string, ok: unknown, detail: unknown = "") { if (!ok) this.problems.push(`${name}: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`); }
+  same(name: string, got: unknown, want: unknown) { this.check(name, JSON.stringify(got) === JSON.stringify(want), { got, want }); }
+}
+const pair = (...n: (number | string)[]) => n.flatMap((i) => [`question ${i}`, `answer ${i}`]);
+
+const cases: Record<string, (r: Rig) => Promise<void>> = {
+  "offline for three turns loses none and keeps the order": async (r) => {
+    await r.turn("s", 1); await r.turn("s", 2);
+    await r.down();
+    for (const n of [3, 4, 5]) await r.turn("s", n);
+    r.same("nothing stored while offline", r.texts("s"), pair(1, 2));
+    r.up();
+    await r.turn("s", 6);
+    r.same("all turns, once, in order", r.texts("s"), pair(1, 2, 3, 4, 5, 6));
+    r.same("no record is left", r.records().length, 0);
+    r.check("the late turns keep their own time", r.stored.alice.every((t, i, a) => i === 0 || a[i - 1].ts! <= t.ts!), r.stored.alice.map((t) => t.ts));
+  },
+  "the current server, which knows no turn ids, also gets each turn once": async (r) => {
+    r.knowsIds = false;
+    await r.turn("s", 1);
+    await r.down(); await r.turn("s", 2); r.up();
+    let first = true;
+    r.answer = () => { if (first) { first = false; return "store-then-stall"; } return "ok"; };
+    await r.turn("s", 3);
+    r.same("once and in order", r.texts("s"), pair(1, 2, 3));
+  },
+  "a timeout after the server stored the turn makes no duplicate": async (r) => {
+    let n = 0;
+    r.answer = () => (++n === 1 ? "store-then-stall" : "ok");
+    await r.turn("s", 1); await r.turn("s", 2);
+    r.same("once", r.texts("s"), pair(1, 2));
+    r.same("the first turn was sent twice", r.requests.filter((q) => q.body.content === "question 1").length, 2);
+  },
+  "a sign-in that expired keeps the turn until it is renewed": async (r) => {
+    await r.turn("s", 1);
+    r.expired.add("tok-a1");
+    const { prompt_id } = await r.user("s", "question 2");
+    await r.idle();
+    r.check("recorded as refused", r.log().includes("capture user: rejected status=401"), r.log());
+    r.signIn("tok-a2", "alice");
+    await r.reply("s", prompt_id, "answer 2"); await r.idle();
+    r.same("sent with the new token", r.texts("s"), pair(1, 2));
+  },
+  "a sign-in renewed while the hook waits sends the turn in the same run": async (r) => {
+    r.expired.add("tok-a1");
+    await r.user("s", "question 1");
+    await sleep(1500); r.signIn("tok-a2", "alice"); await r.idle();
+    r.same("stored", r.texts("s"), ["question 1"]);
+    r.check("logged as renewed", r.log().includes("capture user: ok after renewal"), r.log());
+  },
+  "a turn the server always refuses is given up, and the others arrive": async (r) => {
+    r.answer = (b) => (b.content === "question 1" ? 400 : "ok");
+    for (const n of [1, 2, 3]) await r.turn("s", n);
+    r.same("all others", r.texts("s"), pair(1, 2, 3).slice(1));
+    r.same("three tries", r.requests.filter((q) => q.body.content === "question 1").length, 3);
+    r.same("no record is left", r.records().length, 0);
+    r.check("logged", r.log().includes("dropped after 3 refusals status=400"), r.log());
+  },
+  "a 429 answer keeps the turn, with one request for each hook": async (r) => {
+    r.answer = () => 429;
+    for (const n of [1, 2, 3, 4]) await r.turn("s", n);
+    r.same("one request for each hook", r.requests.length, 8);
+    r.answer = () => "ok";
+    await r.turn("s", 5);
+    r.same("all arrive", r.texts("s"), pair(1, 2, 3, 4, 5));
+  },
+  "a turn that always fails with a 500 does not hold back the others for ever": async (r) => {
+    r.answer = (b) => (b.content === "question 1" ? 500 : "ok");
+    for (const n of [1, 2, 3, 4, 5, 6]) await r.turn("s", n);
+    r.same("all others", r.texts("s"), pair(1, 2, 3, 4, 5, 6).slice(1));
+    r.same("no record is left", r.records().length, 0);
+  },
+  "a long outage with 500 answers loses none": async (r) => {
+    r.answer = () => 500;
+    for (let n = 1; n <= 7; n++) await r.turn("s", n);
+    r.check("at most two requests for each hook", r.requests.length <= 28, r.requests.length);
+    r.answer = () => "ok";
+    await r.turn("s", 8);
+    r.same("all arrive in order", r.texts("s"), pair(1, 2, 3, 4, 5, 6, 7, 8));
+  },
+  "two sessions at once do not mix": async (r) => {
+    await r.down();
+    await Promise.all(["a", "b"].map(async (s) => { for (const n of [1, 2]) await r.turn(s, `${s}${n}`); }));
+    r.up();
+    await Promise.all(["a", "b"].map((s) => r.turn(s, `${s}3`)));
+    for (const s of ["a", "b"]) r.same(`session ${s}`, r.texts(s), pair(`${s}1`, `${s}2`, `${s}3`));
+  },
+  "a session closed while offline is sent by the next one": async (r) => {
+    await r.down(); await r.turn("closed", 1); r.up();
+    await r.turn("next", 2);
+    r.same("the closed session", r.texts("closed"), pair(1));
+    r.same("the next session", r.texts("next"), pair(2));
+  },
+  "a hook killed halfway loses nothing, and its lock does not stay": async (r) => {
+    r.answer = () => "stall";
+    const { prompt_id } = await r.user("s", "question 1");
+    const lock = join(r.state, "unsent", "s", "s", ".lock", "pid");
+    for (let i = 0; i < 100 && !(existsSync(lock) && readFileSync(lock, "utf8").trim()); i++) await sleep(50);
+    process.kill(Number(readFileSync(lock, "utf8")), "SIGKILL");
+    r.answer = () => "ok";
+    await r.reply("s", prompt_id, "answer 1"); await r.idle(20_000).catch(() => {});
+    r.problems = r.problems.filter((p) => !p.startsWith("background"));   // the killed run's credential copy stays until the sweep
+    r.same("both turns", r.texts("s"), pair(1));
+  },
+  "a compacted and resumed transcript still holds the turn": async (r) => {
+    await r.down(); await r.turn("s", 1);
+    r.row("s", { type: "system", subtype: "compact_boundary" });
+    r.row("s", { type: "user", isCompactSummary: true, promptId: "99999999-0000-4000-8000-000000000000", message: { role: "user", content: "summary question 1 answer 1" } });
+    r.up(); await r.turn("s", 2);
+    r.same("all", r.texts("s"), pair(1, 2));
+  },
+  "a very long turn arrives whole, now and later": async (r) => {
+    const long = "ä\"\\\n line ".repeat(90_000);
+    const { prompt_id } = await r.user("s", long); await r.idle();
+    await r.down(); await r.reply("s", prompt_id, long); await r.idle(); r.up();
+    await r.user("s", "short"); await r.idle();
+    r.same("lengths", r.texts("s").map((t) => t.length), [long.trimEnd().length, long.trimEnd().length, 5].map((n, i) => i < 2 ? r.texts("s")[0]?.length : n));
+    r.check("content", r.texts("s")[0]?.trimEnd() === long.trimEnd() && r.texts("s")[1]?.trimEnd() === long.trimEnd(), r.log());
+  },
+  "a half-written line in the transcript costs only itself": async (r) => {
+    await r.down(); await r.turn("s", 1);
+    appendFileSync(r.transcript("s"), '{"type":"assistant","message":{"content":[{"type":"te\n');
+    await r.turn("s", 2);
+    appendFileSync(r.transcript("s"), '{"type":"user","promptId":"0000');
+    r.up();
+    await r.hook({ session_id: "s", transcript_path: r.transcript("s"), prompt_id: "11111111-0000-4000-8000-000000000000", prompt: "question 3" });
+    await r.idle();
+    r.same("all", r.texts("s"), [...pair(1, 2), "question 3"]);
+  },
+  "a prompt stored in another form is found by its prompt id": async (r) => {
+    await r.down();
+    await r.user("s", "/review the diff", { row: "<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>the diff</command-args>" });
+    await r.user("s", "look at this", { row: [{ type: "text", text: "look at this" }, { type: "image", source: {} }] });
+    await r.idle(); r.up();
+    await r.user("s", "last"); await r.idle();
+    r.same("texts", r.texts("s"), ["/review the diff", "look at this", "last"]);
+  },
+  "turns of one account never go to another": async (r) => {
+    await r.turn("s", 1);
+    await r.down(); await r.turn("s", 2); r.up();
+    r.signIn("tok-b1", "bob");
+    await r.turn("s", 3);
+    r.same("bob has only the turn made with bob's sign-in", r.texts("s", "bob"), pair(3));
+    r.same("alice has no turn of bob", r.texts("s"), pair(1));
+    r.signIn("tok-a2", "alice");
+    await r.turn("s", 4);
+    r.same("alice's turns arrive when alice is back", r.texts("s"), pair(1, 2, 4));
+    r.same("and nothing more for bob", r.texts("s", "bob"), pair(3));
+  },
+  "a turn whose account is not known is not sent with another sign-in": async (r) => {
+    await r.down(); await r.turn("s", 1); r.up();
+    r.signIn("tok-b1", "bob");
+    await r.turn("s", 2);
+    r.same("bob", r.texts("s", "bob"), pair(2));
+    r.same("alice", r.texts("s"), []);
+  },
+  "turns made while signed out are never sent": async (r) => {
+    await r.turn("s", 1);
+    r.signIn("");
+    const before = r.requests.length;
+    await r.turn("s", 2);
+    r.same("no request while signed out", r.requests.length, before);
+    r.same("no record while signed out", r.records().length, 0);
+    r.signIn("tok-a1");
+    await r.turn("s", 3);
+    r.same("only the turns made while signed in", r.texts("s"), pair(1, 3));
+  },
+  "turns the hook did not see are never sent": async (r) => {
+    await r.turn("s", 1);
+    for (const t of ["question off", "answer off"]) r.row("s", { type: t[0] === "q" ? "user" : "assistant", promptId: "22222222-0000-4000-8000-000000000000", message: { id: "off", role: "user", content: [{ type: "text", text: t }] } });
+    await r.turn("s", 2);
+    r.same("only the seen turns", r.texts("s"), pair(1, 2));
+  },
+  "the same text twice is two turns": async (r) => {
+    await r.user("s", "yes"); await r.idle(); await r.user("s", "yes"); await r.idle();
+    r.same("both", r.texts("s"), ["yes", "yes"]);
+  },
+  "a client without prompt ids sends each turn once, as before": async (r) => {
+    await r.user("s", "question 1", { noId: true }); await r.idle();
+    r.same("stored", r.texts("s"), ["question 1"]);
+    r.check("without an id", !("turn_id" in r.requests[0].body) && !("ts" in r.requests[0].body), r.requests[0].body);
+    r.same("no record", r.records().length, 0);
+  },
+  "a hostile session id makes no path": async (r) => {
+    for (const s of ["../../escape", ".", "..", "a/b"]) await r.hook({ session_id: s, transcript_path: r.transcript("x"), prompt_id: "33333333-0000-4000-8000-000000000000", prompt: "hi" });
+    await r.idle();
+    r.check("no record", !existsSync(join(r.state, "unsent")), r.records());
+    r.same("each turn is still sent once", r.requests.length, 4);
+  },
+  "the records hold no text and no token, for the user only": async (r) => {
+    await r.turn("s", "SECRETWORD");
+    await r.down(); await r.turn("s", "SECRETWORD2");
+    const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? [join(d, e.name), ...walk(join(d, e.name))] : [join(d, e.name)]);
+    const all = [join(r.state, "unsent"), ...walk(join(r.state, "unsent"))];
+    r.same("two records", r.records().length, 2);
+    for (const p of all) {
+      const st = statSync(p);
+      r.check(`mode of ${p}`, (st.mode & 0o777) === (st.isDirectory() ? 0o700 : 0o600), (st.mode & 0o777).toString(8));
+      if (st.isFile()) r.check(`text in ${p}`, !/SECRETWORD|tok-/.test(readFileSync(p, "utf8")) && st.size < 400, readFileSync(p, "utf8"));
+    }
+  },
+  "the hook does not wait for the server": async (r) => {
+    // The shipped limit of 20 seconds, so that a slow machine does not look like a hook that waits.
+    r.hooks = SHIPPED;
+    r.answer = () => "hang";
+    const a = await r.user("s", "question 1");
+    const b = await r.reply("s", a.prompt_id, "answer 1");
+    r.check("both hooks return at once", a.ms < 15_000 && b.ms < 15_000, [a.ms, b.ms]);
+    await r.down(); await r.idle();
+  },
+  "records older than a week are removed at session start": async (r) => {
+    await r.down(); await r.turn("s", 1); await r.turn("s", 2);
+    const [old] = r.records().sort();
+    const week = Date.now() / 1000 - 8.5 * 86400;
+    utimesSync(old, week, week);
+    await new Promise<void>((done) => {
+      const p = spawn(BASH, [join(HOOKS, "brains-start.sh")], { env: { PATH: process.env.PATH!, HOME: r.dir, BRAINS_STATE_DIR: r.state, BRAINS_CREDENTIAL_STORE_DISABLED: "1" }, stdio: ["pipe", "ignore", "ignore"] });
+      p.on("close", () => done()); p.stdin.end('{"session_id":"s"}');
+    });
+    r.check("only the old one", !existsSync(old) && r.records().length === 3, r.records());
+  },
+};
+
+const filter = process.argv[2] ?? "";
+const picked = Object.entries(cases).filter(([n]) => n.includes(filter));
+let failed = 0, next = 0;
+// Ten at a time: each case is a few processes, and a loaded machine makes the timed ones unreliable.
+await Promise.all(Array.from({ length: 10 }, async () => {
+  while (next < picked.length) {
+    const i = next++;
+    const [name, run] = picked[i];
+    const rig = new Rig(`c${i}`);
+    try { await run(rig); } catch (e) { rig.problems.push(String(e)); }
+    await rig.down();
+    if (rig.problems.length) failed++;
+    console.log(`  ${rig.problems.length ? "FAIL" : "PASS"}  ${name}${rig.problems.map((p) => `\n        ${p.slice(0, 600)}`).join("")}`);
+  }
+}));
+rmSync(root, { recursive: true, force: true });
+console.log(`\n${picked.length - failed} passed, ${failed} failed (${picked.length} total)`);
+process.exit(failed ? 1 : 0);

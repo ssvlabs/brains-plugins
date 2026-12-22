@@ -2057,8 +2057,15 @@ sleep 0.5; printf '%s' "$(posts)"`,
     // gone.
     label: "the turn hook's ingest-lease cleanup (trap + explicit return)",
     file: "hooks/brains-turn.sh",
-    find: `    trap 'brains_cred_return "$BRAINS_CRED_CONFIG"' EXIT\n    ingest_send "$role" "$payload"\n    brains_cred_return "$BRAINS_CRED_CONFIG" ) >/dev/null 2>&1 &`,
-    replace: `    ingest_send "$role" "$payload" ) >/dev/null 2>&1 &`,
+    find: `    trap 'unsent_unlock; brains_cred_return "$BRAINS_CRED_CONFIG"' EXIT
+    if [ -n "$record" ]; then
+      unsent_send "$record" "$content"
+    else
+      ingest_send "$role" "$(printf '%s' "$content" | ingest_payload "$SESSION" "$role")"
+    fi
+    unsent_unlock
+    brains_cred_return "$BRAINS_CRED_CONFIG" ) >/dev/null 2>&1 &`,
+    replace: `    ingest_send "$role" "$(printf '%s' "$content" | ingest_payload "$SESSION" "$role")" ) >/dev/null 2>&1 &`,
     // Answers TWO questions, because "no lease left behind" alone is also what a
     // hook that never took one says. `posts` is read off the stub's receipt log
     // and proves the backgrounded request really happened; `leases` is the
