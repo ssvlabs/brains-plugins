@@ -153,8 +153,6 @@ ingest_once() {  # payload; sets _outcome
 # raised until an answer other than expired replaces the record.
 _ingest_renewed=0
 ingest_renew() {
-  local before
-  before=$(unsent_fingerprint)
   # A directory of its own: the hook's exit removes the one it resolved into.
   _brains_cfg_suffix="retry.$RANDOM"
   sleep 6
@@ -162,9 +160,6 @@ ingest_renew() {
   _brains_expired_final=1
   _ingest_renewed=1
   _unsent_fp=$(unsent_fingerprint)
-  # With no account on record for the old token, the renewal itself is what ties
-  # the two together. With one, the accounts are compared.
-  [ -n "$(_unsent_account_of "$before")" ] || _unsent_renewed_from="$before"
   return 0
 }
 

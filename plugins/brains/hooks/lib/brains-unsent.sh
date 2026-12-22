@@ -9,7 +9,9 @@
 #
 #   unsent/acct/<sign-in>            the account key the server gave that sign-in
 #   unsent/s/<session>/transcript    where the client keeps this conversation
-#   unsent/s/<session>/<ms>-<role>   one turn: id, role, hash, time, sign-in, tries
+#   unsent/s/<session>/<ms>-<role>-<pid>
+#                                    one turn: id, role, hash, time, sign-in, tries,
+#                                    and how often a later turn was stored first
 #
 # FOUR INVARIANTS:
 #
@@ -19,7 +21,8 @@
 #   U2. Only a turn whose own hook ran with a sign-in is recorded. A turn made
 #       while capture was off has no record, so it is never sent later.
 #   U3. A record is sent only with the sign-in it was made with, or with one the
-#       server says belongs to the same account. Unknown means not sent.
+#       server says belongs to the same account. Unknown means not sent, also when
+#       the sign-in changed while this hook waited for its renewal.
 #   U4. One sender per session, in order. The server that knows no turn ids can
 #       recognise a repeated turn only while it is the last one it stored.
 
@@ -27,10 +30,10 @@ UNSENT_RUN_SECONDS=45     # no new request after this; the next hook goes on
 UNSENT_LOCK_TRIES=120     # quarter seconds a hook's own background part waits
 UNSENT_REFUSED_TRIES=3    # a 4xx answer to the turn itself
 UNSENT_SKIP_TRIES=5       # any other failure: let the turn after it try
-UNSENT_DROP_TRIES=10      # ...and drop it once a later turn is stored
+UNSENT_DROP_TRIES=10      # dropped when later turns were stored in this many runs
+UNSENT_KEEP_DAYS=7
 
 _unsent_fp=""
-_unsent_renewed_from=""
 _unsent_no_accounts=0
 _unsent_locked=""
 _unsent_stop_at=0
@@ -51,7 +54,8 @@ _unsent_hash() { printf '%s' "$1" | shasum -a 256 2>/dev/null | cut -c1-16; }
 unsent_add() {  # session, prompt id, transcript, role, content
   local dir stamp ms ts fp sha name
   case "$1" in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac
-  case "$2" in ''|*[!A-Za-z0-9-]*) return 1 ;; esac
+  case "$2" in ''|-*|*[!A-Za-z0-9-]*) return 1 ;; esac
+  [ "${#2}" -le 64 ] || return 1
   [ -n "$3" ] || return 1
   fp=$(unsent_fingerprint)
   sha=$(_unsent_hash "$5")
@@ -60,18 +64,26 @@ unsent_add() {  # session, prompt id, transcript, role, content
   [ -n "$fp" ] && [ -n "$sha" ] || return 1
   case "$ms" in ''|*[!0-9]*) return 1 ;; esac
   dir="$(unsent_dir)/s/$1"
-  name="$ms-$4"
+  name="$ms-$4-$$"
   ( umask 077
-    mkdir -p "$dir" &&
+    mkdir -p "$dir" && _unsent_private "$dir" &&
       printf '%s\n' "$3" >"$dir/.transcript.$$" && mv -f "$dir/.transcript.$$" "$dir/transcript" &&
-      _unsent_write "$dir/$name" "$2:$4:$sha" "$4" "$sha" "$ts" "$fp" 0 ) 2>/dev/null || return 1
+      _unsent_write "$dir/$name" "$2:$4:$sha" "$4" "$sha" "$ts" "$fp" 0 0 ) 2>/dev/null || return 1
   printf '%s/%s' "$dir" "$name"
 }
 
-_unsent_write() {  # path, id, role, hash, time, sign-in, tries
+# The records are written and deleted by name, so a link must not lead elsewhere.
+_unsent_private() {  # session directory
+  local d
+  for d in "$(unsent_dir)" "$(unsent_dir)/s" "$1"; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || return 1
+  done
+}
+
+_unsent_write() {  # path, id, role, hash, time, sign-in, tries, passed
   local tmp
   tmp="${1%/*}/.${1##*/}.$$"
-  ( umask 077; printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" "$6" "$7" >"$tmp" ) 2>/dev/null &&
+  ( umask 077; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "$8" >"$tmp" ) 2>/dev/null &&
     mv -f "$tmp" "$1" 2>/dev/null
 }
 
@@ -82,6 +94,7 @@ _unsent_write() {  # path, id, role, hash, time, sign-in, tries
 _unsent_lock() {  # session directory, tries
   local d n pid
   d="$1/.lock"; n="$2"
+  _unsent_private "$1" || return 1
   while [ "$n" -gt 0 ]; do
     if ( umask 077; mkdir "$d" ) 2>/dev/null; then
       pid=$(exec sh -c 'echo "$PPID"')
@@ -113,27 +126,24 @@ _unsent_account_of() {  # sign-in
   local a
   a=""
   [ -f "$(unsent_dir)/acct/$1" ] && read -r a <"$(unsent_dir)/acct/$1" 2>/dev/null
-  printf '%s' "$a"
+  _unsent_is_account "$a" && printf '%s' "$a"
 }
+_unsent_is_account() { case "$1" in *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq 32 ]; }
 
-# The last answer named the account of the sign-in in use; keep it. A sign-in
-# renewed during this run is the same one, so it gets the same account.
+# The last answer named the account of the sign-in in use; keep it.
 _unsent_learn_account() {
-  local a fp
+  local a
   a=$(printf '%s' "$BRAINS_HTTP_BODY" | jq -r '.account // empty' 2>/dev/null)
-  case "$a" in ''|*[!0-9a-f]*) return 1 ;; esac
-  for fp in "$_unsent_fp" "$_unsent_renewed_from"; do
-    [ -n "$fp" ] && [ ! -f "$(unsent_dir)/acct/$fp" ] || continue
-    ( umask 077; mkdir -p "$(unsent_dir)/acct" && printf '%s\n' "$a" >"$(unsent_dir)/acct/$fp" ) 2>/dev/null
-  done
-  return 0
+  _unsent_is_account "$a" && [ -n "$_unsent_fp" ] || return 1
+  [ -z "$(_unsent_account_of "$_unsent_fp")" ] || return 0
+  ( umask 077; mkdir -p "$(unsent_dir)/acct" && [ ! -L "$(unsent_dir)/acct" ] &&
+      printf '%s\n' "$a" >"$(unsent_dir)/acct/$_unsent_fp" ) 2>/dev/null
 }
 
 # U3. 0: same account. 1: another one, or not known. 2: could not ask now.
 _unsent_same_account() {  # sign-in of the record
   local theirs ours
   [ "$1" = "$_unsent_fp" ] && return 0
-  [ -n "$_unsent_renewed_from" ] && [ "$1" = "$_unsent_renewed_from" ] && return 0
   theirs=$(_unsent_account_of "$1")
   [ -n "$theirs" ] || return 1
   ours=$(_unsent_account_of "$_unsent_fp")
@@ -156,9 +166,9 @@ _unsent_same_account() {  # sign-in of the record
 # Sets _unsent_text from the transcript. The reader takes one line at a time and
 # skips any that is not whole JSON, so a half-written line costs only itself.
 _unsent_read_text() {  # session directory, id, role, hash
-  local file prompt from line first
-  _unsent_text=""; first=""
-  file=""; read -r file <"$1/transcript" 2>/dev/null
+  local file prompt from line
+  _unsent_text=""
+  file=$(cat "$1/transcript" 2>/dev/null)
   [ -f "$file" ] || return 1
   prompt="${2%%:*}"
   from=$(LC_ALL=C grep -n -F -m 1 -- "$prompt" "$file" 2>/dev/null | cut -d: -f1)
@@ -166,13 +176,10 @@ _unsent_read_text() {  # session directory, id, role, hash
   while IFS= read -r line; do
     _unsent_text=$(printf '%s' "$line" | jq -j . 2>/dev/null)
     [ "$(_unsent_hash "$_unsent_text")" = "$4" ] && return 0
-    [ -n "$first" ] || first="$_unsent_text"
   done < <(_unsent_candidates "$file" "$from" "$prompt" "$3")
-  # The client can store a prompt in another form than the hook was given. The
-  # prompt id still names that one row. A reply has no such id: no match, no send.
+  # Only the text the hook was given is sent, so a row that differs is no match.
   _unsent_text=""
-  [ "$3" = "user" ] && _unsent_text="$first"
-  [ -n "$_unsent_text" ]
+  return 1
 }
 
 # One JSON string per line: each text that could be the turn, most likely first.
@@ -190,12 +197,19 @@ _unsent_candidates() {  # transcript, first line, prompt id, role
              | if $a == "" then $n else $n + " " + $a end)) + .
       | .[] | select(length > 0)' 2>/dev/null
   else
-    tail -n "+$2" "$1" 2>/dev/null | LC_ALL=C grep -F '"assistant"' | jq -Rnc '
+    # A reply is near its prompt, so the reading stops some prompts later.
+    tail -n "+$2" "$1" 2>/dev/null | LC_ALL=C awk -v p="$3" '
+      match($0, /"promptId":"[^"]*"/) {
+        q = substr($0, RSTART + 12, RLENGTH - 13)
+        if (q != last && q != p && ++n > 10) exit
+        last = q
+      }
+      { print }' 2>/dev/null | LC_ALL=C grep -F '"assistant"' | jq -Rnc '
       reduce (inputs | fromjson? | select(type == "object" and .type == "assistant" and .isSidechain != true)
               | {id: .message.id, t: [.message.content[]? | select(type == "object" and .type == "text") | .text]}
               | select(.t | length > 0)) as $m ([];
         if length > 0 and $m.id != null and .[-1].id == $m.id then .[-1].t += $m.t else . + [$m] end)
-      | .[] | .t | (.[], (select(length > 1) | join("\n"), join("\n\n"), join(""))) | select(length > 0)' 2>/dev/null
+      | reverse | .[] | .t | (.[], (select(length > 1) | join("\n"), join("\n\n"), join(""))) | select(length > 0)' 2>/dev/null
   fi
 }
 
@@ -216,13 +230,14 @@ _unsent_next() {  # session directory, last name handled; sets _unsent_file
 # Returns 1 when the run has to stop: out of time, or the server is not taking
 # turns now.
 _unsent_session() {  # session directory, own record, own text
-  local dir own content last prev f id role sha ts fp tries payload suspect suspect_tries
-  dir="$1"; own="$2"; content="$3"; last=""; suspect=""; suspect_tries=0
+  local dir own content last prev f id role sha ts fp tries passed payload suspect skip_at
+  dir="$1"; own="$2"; content="$3"; last=""; suspect=""
   while _unsent_next "$dir" "$last"; do
     [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
     f="$_unsent_file"; prev="$last"; last="${f##*/}"
-    id=""; role=""; sha=""; ts=""; fp=""; tries=""
-    IFS=$'\t' read -r id role sha ts fp tries <"$f" 2>/dev/null
+    id=""; role=""; sha=""; ts=""; fp=""; tries=""; passed=""
+    IFS=$'\t' read -r id role sha ts fp tries passed <"$f" 2>/dev/null
+    case "$passed" in ''|*[!0-9]*) passed=0 ;; esac
     case "$tries" in ''|*[!0-9]*) rm -f "$f" 2>/dev/null; continue ;; esac
 
     _unsent_same_account "$fp"
@@ -254,6 +269,12 @@ _unsent_session() {  # session directory, own record, own text
       return 1
     fi
 
+    # A proxy or a sign-in page can answer 200 too.
+    if [ "$_outcome" = "ok" ] &&
+       ! printf '%s' "$BRAINS_HTTP_BODY" | jq -e '.ok == true and .page_id != null' >/dev/null 2>&1; then
+      _outcome="unconfirmed"
+    fi
+
     case "$_outcome" in
       ok)
         rm -f "$f" 2>/dev/null
@@ -265,16 +286,13 @@ _unsent_session() {  # session directory, own record, own text
         else
           capture_log "$role" ok
         fi
-        if [ -n "$suspect" ] && [ "$suspect_tries" -ge "$UNSENT_DROP_TRIES" ]; then
-          log "capture: dropped a turn after $suspect_tries failed, a later one was stored"
-          rm -f "$suspect" 2>/dev/null
-        fi
+        [ -z "$suspect" ] || _unsent_passed "$suspect"
         suspect="" ;;
-      unreachable|error)
+      unreachable|error|unconfirmed)
         capture_log "$role" "$_outcome"
         case "${BRAINS_HTTP_CODE:-}" in 408|425|429) return 1 ;; esac
         tries=$((tries + 1))
-        _unsent_write "$f" "$id" "$role" "$sha" "$ts" "$fp" "$tries"
+        _unsent_write "$f" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed"
         case "${BRAINS_HTTP_CODE:-}" in
           404) ;;
           4??)
@@ -284,8 +302,12 @@ _unsent_session() {  # session directory, own record, own text
             continue ;;
         esac
         # One turn the server can never store must not hold back all others.
-        [ "$tries" -ge "$UNSENT_SKIP_TRIES" ] && [ -z "$suspect" ] || return 1
-        suspect="$f"; suspect_tries="$tries" ;;
+        # Without turn ids on the server that turn cannot be sent after a later
+        # one (U4), so there it waits longer and is then given up.
+        skip_at="$UNSENT_SKIP_TRIES"
+        [ -n "$(_unsent_account_of "$_unsent_fp")" ] || skip_at="$UNSENT_DROP_TRIES"
+        [ "$tries" -ge "$skip_at" ] && [ -z "$suspect" ] || return 1
+        suspect="$f" ;;
       *)
         capture_log "$role" "$_outcome"
         return 1 ;;
@@ -294,11 +316,26 @@ _unsent_session() {  # session directory, own record, own text
   return 0
 }
 
+# A later turn was stored right after this one failed.
+_unsent_passed() {  # record
+  local id role sha ts fp tries passed
+  IFS=$'\t' read -r id role sha ts fp tries passed <"$1" 2>/dev/null
+  case "$passed" in ''|*[!0-9]*) passed=0 ;; esac
+  passed=$((passed + 1))
+  if [ "$passed" -ge "$UNSENT_DROP_TRIES" ] || [ -z "$(_unsent_account_of "$_unsent_fp")" ]; then
+    log "capture $role: dropped after $tries failed, later turns were stored"
+    rm -f "$1" 2>/dev/null
+  else
+    _unsent_write "$1" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed"
+  fi
+}
+
 # Send this session's records, then those that other sessions left behind: a
 # session closed while the server was away has no later hook of its own.
 unsent_send() {  # own record, own text
   local dir d
   dir="${1%/*}"
+  unsent_prune
   _unsent_fp=$(unsent_fingerprint)
   _unsent_stop_at=$((SECONDS + UNSENT_RUN_SECONDS))
   _unsent_lock "$dir" "$UNSENT_LOCK_TRIES" || return 0
@@ -307,18 +344,43 @@ unsent_send() {  # own record, own text
   for d in "$(unsent_dir)/s"/*; do
     [ "$d" != "$dir" ] && _unsent_next "$d" "" || continue
     _unsent_lock "$d" 1 || continue
-    _unsent_session "$d" "" "" || return 0
+    if ! _unsent_session "$d" "" ""; then
+      # A turn the server cannot store holds back its own session only.
+      case "$_outcome:${BRAINS_HTTP_CODE:-}" in
+        *:408|*:425|*:429) return 0 ;;
+        error:*|unconfirmed:*|ok:*) ;;
+        *) return 0 ;;
+      esac
+    fi
     unsent_unlock
   done
   return 0
 }
 
-# A turn the server did not take for a week is given up.
+# A turn the server did not take for a week is given up. Its age is in its name,
+# because each try writes the file again.
 unsent_prune() {
-  local root
-  root=$(unsent_dir)
-  [ -d "$root" ] || return 0
-  find "$root" -type f -mtime +7 -delete 2>/dev/null
-  find "$root" -mindepth 2 -type d -empty -mtime +7 -delete 2>/dev/null
+  local root now f ms n
+  root=$(unsent_dir); n=0
+  [ -d "$root/s" ] && [ ! -L "$root" ] && [ ! -L "$root/s" ] || return 0
+  now=$(date +%s)
+  for f in "$root/s"/*/[0-9]*; do
+    [ -f "$f" ] && [ ! -L "${f%/*}" ] || continue
+    ms="${f##*/}"; ms="${ms%%-*}"
+    case "$ms" in *[!0-9]*) continue ;; esac
+    [ $((ms / 1000)) -lt $((now - UNSENT_KEEP_DAYS * 86400)) ] || continue
+    rm -f "$f" 2>/dev/null && n=$((n + 1))
+  done
+  [ "$n" -eq 0 ] || printf '[%s] [prune] capture: dropped %s unsent after %s days\n' \
+    "$(date -u +%FT%TZ)" "$n" "$UNSENT_KEEP_DAYS" >>"$(brains_state_dir)/brains.log" 2>/dev/null
+  for f in "$root/s"/*; do
+    [ -d "$f" ] && [ ! -L "$f" ] && ! _unsent_next "$f" "" || continue
+    [ -n "$(find "$f" -maxdepth 0 -mtime +"$UNSENT_KEEP_DAYS" 2>/dev/null)" ] || continue
+    rm -f "$f/transcript" "$f"/.transcript.* "$f"/.[0-9]* 2>/dev/null
+    rmdir "$f" 2>/dev/null
+  done
+  # An account stays as long as a record may need it.
+  [ -d "$root/acct" ] && [ ! -L "$root/acct" ] || return 0
+  find "$root/acct" -type f -mtime +"$((UNSENT_KEEP_DAYS * 2))" -delete 2>/dev/null
   return 0
 }

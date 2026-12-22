@@ -12,7 +12,7 @@
 
 import "../no-banners.ts";
 import { spawn } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -34,7 +34,7 @@ if (!process.env.BRAINS_TEST_HOOKS) {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Turn = { session: string; role: string; content: string; id?: string; ts?: string };
-type Answer = "ok" | "stall" | "hang" | "store-then-stall" | number;
+type Answer = "ok" | "stall" | "hang" | "portal" | "store-then-stall" | number;
 
 class Rig {
   dir: string; state: string; store: string;
@@ -84,6 +84,7 @@ class Rig {
     const answer = this.answer(body);
     this.requests.push({ auth: token, body, answer });
     if (typeof answer === "number") return Response.json({ error: "no" }, { status: answer });
+    if (answer === "portal") return new Response("<html>Sign in to this network</html>");
     if (answer === "hang") { await sleep(60_000); return new Response("late"); }
     if (answer === "stall") { await sleep(8_000); return new Response("late"); }
     const turns = (this.stored[account] ??= []);
@@ -199,11 +200,56 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.same("sent with the new token", r.texts("s"), pair(1, 2));
   },
   "a sign-in renewed while the hook waits sends the turn in the same run": async (r) => {
+    await r.turn("s", 0);
     r.expired.add("tok-a1");
     await r.user("s", "question 1");
     await sleep(1500); r.signIn("tok-a2", "alice"); await r.idle();
-    r.same("stored", r.texts("s"), ["question 1"]);
+    r.same("stored", r.texts("s"), [...pair(0), "question 1"]);
     r.check("logged as renewed", r.log().includes("capture user: ok after renewal"), r.log());
+  },
+  "another user who signs in while the hook waits for a renewal gets nothing": async (r) => {
+    r.expired.add("tok-a1");
+    await r.user("s", "question 1");
+    await sleep(1500); r.signIn("tok-b1", "bob"); await r.idle();
+    await r.turn("s", 2);
+    r.same("bob", r.texts("s", "bob"), pair(2));
+    r.same("one record stays", r.records().length, 1);
+  },
+  "a 200 answer that is not the server's keeps the turn": async (r) => {
+    r.answer = () => "portal";
+    await r.turn("s", 1);
+    r.same("two records", r.records().length, 2);
+    r.answer = () => "ok";
+    await r.turn("s", 2);
+    r.same("all", r.texts("s"), pair(1, 2));
+  },
+  "a row whose text is not what the hook was given is not sent": async (r) => {
+    await r.down();
+    await r.user("s", "question 1", { row: "question 1 and added text" }); await r.idle();
+    r.up();
+    for (const f of r.records()) utimesSync(f, Date.now() / 1000 - 120, Date.now() / 1000 - 120);
+    await r.turn("s", 2);
+    r.same("only the other turn", r.texts("s"), pair(2));
+    r.check("logged", r.log().includes("dropped, not in the transcript"), r.log());
+  },
+  "the current server never gets a turn after a later one": async (r) => {
+    r.knowsIds = false;
+    r.answer = (b) => (b.content === "question 1" ? "store-then-stall" : "ok");
+    await r.user("s", "question 1"); await r.idle();
+    r.answer = (b) => (b.content === "question 1" ? 500 : "ok");
+    for (const n of [2, 3, 4, 5, 6]) await r.turn("s", n);
+    r.answer = () => "ok";
+    await r.turn("s", 7);
+    r.same("once and in order", r.texts("s"), ["question 1", ...pair(2, 3, 4, 5, 6, 7)]);
+  },
+  "a link in place of a record folder is not followed": async (r) => {
+    const other = join(r.dir, "other");
+    mkdirSync(other); writeFileSync(join(other, "1-mine"), "keep"); writeFileSync(join(other, "transcript"), "keep");
+    mkdirSync(join(r.state, "unsent", "s"), { recursive: true });
+    symlinkSync(other, join(r.state, "unsent", "s", "s")); symlinkSync(other, join(r.state, "unsent", "s", "t"));
+    await r.turn("s", 1);
+    r.same("the files", readdirSync(other).map((f) => readFileSync(join(other, f), "utf8")), ["keep", "keep"]);
+    r.same("each turn is still sent once", r.requests.length, 2);
   },
   "a turn the server always refuses is given up, and the others arrive": async (r) => {
     r.answer = (b) => (b.content === "question 1" ? 400 : "ok");
@@ -223,8 +269,8 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
   },
   "a turn that always fails with a 500 does not hold back the others for ever": async (r) => {
     r.answer = (b) => (b.content === "question 1" ? 500 : "ok");
-    for (const n of [1, 2, 3, 4, 5, 6]) await r.turn("s", n);
-    r.same("all others", r.texts("s"), pair(1, 2, 3, 4, 5, 6).slice(1));
+    for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) await r.turn("s", n);
+    r.same("all others", r.texts("s"), pair(1, 2, 3, 4, 5, 6, 7, 8, 9, 10).slice(1));
     r.same("no record is left", r.records().length, 0);
   },
   "a long outage with 500 answers loses none": async (r) => {
@@ -369,7 +415,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     await r.down(); await r.turn("s", 1); await r.turn("s", 2);
     const [old] = r.records().sort();
     const week = Date.now() / 1000 - 8.5 * 86400;
-    utimesSync(old, week, week);
+    renameSync(old, old.replace(/\/[0-9]+-/, `/${Math.floor(week * 1000)}-`));
     await new Promise<void>((done) => {
       const p = spawn(BASH, [join(HOOKS, "brains-start.sh")], { env: { PATH: process.env.PATH!, HOME: r.dir, BRAINS_STATE_DIR: r.state, BRAINS_CREDENTIAL_STORE_DISABLED: "1" }, stdio: ["pipe", "ignore", "ignore"] });
       p.on("close", () => done()); p.stdin.end('{"session_id":"s"}');
