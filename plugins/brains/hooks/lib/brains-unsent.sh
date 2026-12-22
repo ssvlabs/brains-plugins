@@ -12,7 +12,8 @@
 #                                    more than one when the client moved it
 #   unsent/s/<session>/<ms>-<role>-<pid>
 #                                    one turn: id, role, hash, time, sign-in, tries,
-#                                    how often a later turn was stored first, length
+#                                    how often a later turn was stored first, length,
+#                                    and how often the server refused it
 #
 # FOUR INVARIANTS:
 #
@@ -38,6 +39,7 @@ _unsent_fp=""
 _unsent_no_accounts=0
 _unsent_locked=""
 _unsent_stop_at=0
+_outcome=""
 
 unsent_dir() { printf '%s/unsent' "$(brains_state_dir)"; }
 
@@ -52,8 +54,9 @@ _unsent_sha() {  # stdin
   if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi 2>/dev/null | cut -c1-16
 }
 # A text is compared without the white space around it: the client trims a reply
-# before it gives it to the hook, and not in the transcript.
-_UNSENT_NORM='def norm: sub("^\\s+"; "") | sub("\\s+$"; "");'
+# before it gives it to the hook, and not in the transcript. The pattern looks for
+# the end from the end: `\s+$` takes minutes on a long run of spaces.
+_UNSENT_NORM='def norm: if test("\\S") then capture("^\\s*(?<t>[\\s\\S]*\\S)").t else "" end;'
 
 # Record one turn. Echoes the record's path, or nothing when the turn cannot be
 # found again later (a client that names no prompt id); it is then sent once.
@@ -76,7 +79,7 @@ unsent_add() {  # session, prompt id, transcript, role, content
   ( umask 077
     mkdir -p "$dir" && _unsent_private "$dir" &&
       printf '%s\n' "$3" >"$dir/.transcript.$$" && mv -f "$dir/.transcript.$$" "$dir/transcript-$path" &&
-      _unsent_write "$dir/$name" "$2:$4:$sha" "$4" "$sha" "$ts" "$fp" 0 0 "$len" ) 2>/dev/null || return 1
+      _unsent_write "$dir/$name" "$2:$4:$sha" "$4" "$sha" "$ts" "$fp" 0 0 "$len" 0 ) 2>/dev/null || return 1
   printf '%s/%s' "$dir" "$name"
 }
 
@@ -88,10 +91,10 @@ _unsent_private() {  # session directory
   done
 }
 
-_unsent_write() {  # path, id, role, hash, time, sign-in, tries, passed, length
+_unsent_write() {  # path, id, role, hash, time, sign-in, tries, passed, length, refusals
   local tmp
   tmp="${1%/*}/.${1##*/}.$$"
-  ( umask 077; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" >"$tmp" ) 2>/dev/null &&
+  ( umask 077; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" >"$tmp" ) 2>/dev/null &&
     mv -f "$tmp" "$1" 2>/dev/null
 }
 
@@ -254,14 +257,15 @@ _unsent_next() {  # session directory, last name handled; sets _unsent_file
 # Returns 1 when the run has to stop: out of time, or the server is not taking
 # turns now.
 _unsent_session() {  # session directory, own record, own text
-  local dir own content last prev f id role sha ts fp tries passed len payload suspect
+  local dir own content last prev f id role sha ts fp tries passed len refused payload suspect
   dir="$1"; own="$2"; content="$3"; last=""; suspect=""
   while _unsent_next "$dir" "$last"; do
     [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
     f="$_unsent_file"; prev="$last"; last="${f##*/}"
-    id=""; role=""; sha=""; ts=""; fp=""; tries=""; passed=""; len=""
-    IFS=$'\t' read -r id role sha ts fp tries passed len <"$f" 2>/dev/null
+    id=""; role=""; sha=""; ts=""; fp=""; tries=""; passed=""; len=""; refused=""
+    IFS=$'\t' read -r id role sha ts fp tries passed len refused <"$f" 2>/dev/null
     case "$passed" in ''|*[!0-9]*) passed=0 ;; esac
+    case "$refused" in ''|*[!0-9]*) refused=0 ;; esac
     case "$len" in ''|*[!0-9]*) tries="" ;; esac
     case "$tries" in ''|*[!0-9]*) rm -f "$f" 2>/dev/null; continue ;; esac
 
@@ -302,7 +306,7 @@ _unsent_session() {  # session directory, own record, own text
 
     # A proxy or a sign-in page can answer 200 too.
     if [ "$_outcome" = "ok" ] &&
-       ! printf '%s' "$BRAINS_HTTP_BODY" | jq -e '.ok == true and .page_id != null' >/dev/null 2>&1; then
+       [ "$(printf '%s' "$BRAINS_HTTP_BODY" | jq -r '.ok == true and .page_id != null' 2>/dev/null)" != "true" ]; then
       _outcome="unconfirmed"
     fi
 
@@ -323,12 +327,13 @@ _unsent_session() {  # session directory, own record, own text
         capture_log "$role" "$_outcome"
         case "${BRAINS_HTTP_CODE:-}" in 408|425|429) return 1 ;; esac
         tries=$((tries + 1))
-        _unsent_write "$f" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed" "$len"
+        case "${BRAINS_HTTP_CODE:-}" in 404) ;; 4??) refused=$((refused + 1)) ;; esac
+        _unsent_write "$f" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed" "$len" "$refused"
         case "${BRAINS_HTTP_CODE:-}" in
           404) ;;
           4??)
-            [ "$tries" -ge "$UNSENT_REFUSED_TRIES" ] || return 1
-            log "capture $role: dropped after $tries refusals status=$BRAINS_HTTP_CODE"
+            [ "$refused" -ge "$UNSENT_REFUSED_TRIES" ] || return 1
+            log "capture $role: dropped after $refused refusals status=$BRAINS_HTTP_CODE"
             rm -f "$f" 2>/dev/null
             continue ;;
         esac
@@ -346,15 +351,15 @@ _unsent_session() {  # session directory, own record, own text
 
 # A later turn was stored right after this one failed.
 _unsent_passed() {  # record
-  local id role sha ts fp tries passed len
-  IFS=$'\t' read -r id role sha ts fp tries passed len <"$1" 2>/dev/null
+  local id role sha ts fp tries passed len refused
+  IFS=$'\t' read -r id role sha ts fp tries passed len refused <"$1" 2>/dev/null
   case "$passed" in ''|*[!0-9]*) passed=0 ;; esac
   passed=$((passed + 1))
   if [ "$passed" -ge "$UNSENT_DROP_TRIES" ]; then
     log "capture $role: dropped after $tries failed, later turns were stored"
     rm -f "$1" 2>/dev/null
   else
-    _unsent_write "$1" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed" "$len"
+    _unsent_write "$1" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed" "$len" "${refused:-0}"
   fi
 }
 
@@ -401,9 +406,8 @@ unsent_prune() {
   done
   [ "$n" -eq 0 ] || printf '[%s] [prune] capture: dropped %s unsent after %s days\n' \
     "$(date -u +%FT%TZ)" "$n" "$UNSENT_KEEP_DAYS" >>"$(brains_state_dir)/brains.log" 2>/dev/null
-  for f in "$root/s"/*; do
-    [ -d "$f" ] && [ ! -L "$f" ] && ! _unsent_next "$f" "" || continue
-    [ -n "$(find "$f" -maxdepth 0 -mtime +"$UNSENT_KEEP_DAYS" 2>/dev/null)" ] || continue
+  find "$root/s" -mindepth 1 -maxdepth 1 -type d -mtime +"$UNSENT_KEEP_DAYS" 2>/dev/null | while IFS= read -r f; do
+    ! _unsent_next "$f" "" || continue
     rm -f "$f"/transcript-* "$f"/.transcript.* "$f"/.[0-9]* 2>/dev/null
     rmdir "$f" 2>/dev/null
   done

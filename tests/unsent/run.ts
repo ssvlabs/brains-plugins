@@ -300,6 +300,17 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     await r.turn("s", 5);
     r.same("all arrive", r.texts("s"), pair(1, 2, 3, 4, 5));
   },
+  "one refusal after other failures does not drop the turn": async (r) => {
+    let n = 0;
+    r.answer = () => (++n <= 3 ? 503 : n === 4 ? 400 : "ok");
+    for (const t of [1, 2, 3]) await r.turn("s", t);
+    r.same("all", r.texts("s"), pair(1, 2, 3));
+  },
+  "a long run of spaces does not make the hook slow": async (r) => {
+    const text = `a${" ".repeat(200_000)}b`;
+    r.check("under 15 seconds", (await r.user("s", text)).ms < 15_000); await r.idle();
+    r.check("stored whole", r.texts("s")[0] === text, r.texts("s")[0]?.length);
+  },
   "a turn that always fails with a 500 does not hold back the others for ever": async (r) => {
     r.answer = (b) => (b.content === "question 1" ? 500 : "ok");
     for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) await r.turn("s", n);
@@ -470,6 +481,8 @@ await Promise.all(Array.from({ length: 10 }, async () => {
     await rig.down();
     if (rig.problems.length) failed++;
     console.log(`  ${rig.problems.length ? "FAIL" : "PASS"}  ${name}${rig.problems.map((p) => `\n        ${p.slice(0, 600)}`).join("")}`);
+    // For scripts/mutation-coverage.sh, which needs only one failure.
+    if (failed && process.env.BRAINS_FAIL_FAST === "1") { rmSync(root, { recursive: true, force: true }); process.exit(1); }
   }
 }));
 rmSync(root, { recursive: true, force: true });

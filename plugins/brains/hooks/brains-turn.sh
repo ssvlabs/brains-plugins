@@ -215,7 +215,7 @@ elif [ -n "$LAST_ASSISTANT" ] || [ -n "$TRANSCRIPT" ]; then
   # part of the hook holds up the session.
   CONTENT="$LAST_ASSISTANT"
   if [ -z "$CONTENT" ] && [ -f "$TRANSCRIPT" ]; then
-    CONTENT=$(jq -rs '[.[] | select(.type=="assistant") | .message.content[]? | select(.type=="text") | .text] | last // ""' \
+    CONTENT=$(jq -rs "$_UNSENT_NORM"'[.[] | select(.type=="assistant") | .message.content[]? | select(.type=="text") | .text] | last // "" | norm' \
       "$TRANSCRIPT" 2>/dev/null)
   fi
   ingest assistant "$CONTENT"
