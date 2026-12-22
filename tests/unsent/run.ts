@@ -11,7 +11,7 @@
 // BRAINS_TEST_BASH=<path> runs them with another bash.
 
 import "../no-banners.ts";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -307,6 +307,8 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     await r.user("s", "question 1", { env: { PATH: `${bin}:${process.env.PATH}` } }); await r.idle();
     r.check("the read was slow", !existsSync(slow));
     r.same("stored", r.texts("s"), ["question 1"]);
+    const left = spawnSync("grep", ["-rl", "Authorization", r.dir], { encoding: "utf8" }).stdout;
+    r.same("no request file with the token stays", left, "");
   },
   "a keychain that is slow is read only once, and the log says that the turn was not sent": async (r) => {
     const bin = join(r.dir, "bin"), reads = join(r.dir, "reads");

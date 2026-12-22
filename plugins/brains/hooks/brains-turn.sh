@@ -100,7 +100,6 @@ _resolved=1
 brains_resolve_credential "$BASE" || _resolved=0
 if [ "$_resolved" = "0" ] && [ "$BRAINS_CRED_STATE" = "indeterminate" ] &&
    { [ -n "${BRAINS_CLAUDE_CREDENTIALS_FILE:-}" ] || ! command -v security >/dev/null 2>&1; }; then
-  _brains_cfg_suffix="again.$RANDOM"
   brains_resolve_credential "$BASE" && _resolved=1
 fi
 if [ "$_resolved" = "0" ]; then
