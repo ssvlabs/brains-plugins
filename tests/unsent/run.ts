@@ -107,7 +107,7 @@ class Rig {
     return new Promise((done) => {
       const p = spawn(BASH, [join(this.hooks, "brains-turn.sh")], {
         env: {
-          PATH: process.env.PATH!, HOME: this.dir, TMPDIR: this.dir, LANG: "en_US.UTF-8",
+          PATH: process.env.PATH!, HOME: this.dir, TMPDIR: this.dir,
           BRAINS_STATE_DIR: this.state, BRAINS_ENDPOINT: `http://127.0.0.1:${this.port}`,
           BRAINS_CLAUDE_CREDENTIALS_FILE: this.store, CODEX_HOME: join(this.dir, "no-codex"), ...env,
         },
@@ -299,6 +299,22 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.answer = () => "ok";
     await r.turn("s", 5);
     r.same("all arrive", r.texts("s"), pair(1, 2, 3, 4, 5));
+  },
+  "a sign-in file that is slow to read once does not lose the turn": async (r) => {
+    const bin = join(r.dir, "bin"), slow = join(r.dir, "slow");
+    mkdirSync(bin); writeFileSync(slow, "");
+    writeFileSync(join(bin, "cat"), `#!/bin/sh\ncase "$*" in *store.json*) [ -f "${slow}" ] && { rm -f "${slow}"; sleep 5; } ;; esac\nexec /bin/cat "$@"\n`, { mode: 0o755 });
+    await r.user("s", "question 1", { env: { PATH: `${bin}:${process.env.PATH}` } }); await r.idle();
+    r.check("the read was slow", !existsSync(slow));
+    r.same("stored", r.texts("s"), ["question 1"]);
+  },
+  "a keychain that is slow is read only once, and the log says that the turn was not sent": async (r) => {
+    const bin = join(r.dir, "bin"), reads = join(r.dir, "reads");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "security"), `#!/bin/sh\necho x >>"${reads}"\nsleep 5\n`, { mode: 0o755 });
+    await r.user("s", "question 1", { env: { PATH: `${bin}:${process.env.PATH}`, BRAINS_CLAUDE_CREDENTIALS_FILE: "" } }); await r.idle();
+    r.same("one read", readFileSync(reads, "utf8"), "x\n");
+    r.check("logged", r.log().includes("capture: not sent, sign-in indeterminate"), r.log());
   },
   "one refusal after other failures does not drop the turn": async (r) => {
     let n = 0;

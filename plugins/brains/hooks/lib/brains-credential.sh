@@ -290,7 +290,7 @@ _brains_discard() {
 # Echo the canonical origin of a URL, or return 1 to refuse it. Refusing is
 # always safe: it costs a discovered credential and never sends one anywhere.
 brains_origin() {
-  local url scheme rest authority host port oldlc bad
+  local url scheme rest authority host port
   url="${1:-}"
   case "$url" in
     http://*|https://*) ;;
@@ -306,11 +306,12 @@ brains_origin() {
   case "$authority" in *@*) return 1 ;; esac
   # Punycode cannot be done correctly here, and a wrong guess would compare two
   # different hosts as equal. Refuse instead.
-  oldlc="${LC_ALL-}"
-  LC_ALL=C
-  case "$authority" in *[!\ -~]*) bad=1 ;; *) bad=0 ;; esac
-  if [ -n "$oldlc" ]; then LC_ALL="$oldlc"; else unset LC_ALL; fi
-  [ "$bad" = "0" ] || return 1
+  # The list is written out, because a range depends on the locale, and a change
+  # of LC_ALL in a subshell can crash bash 5 on macOS when LANG is not set. The
+  # crash looked like a missing sign-in, so the turn was lost without a trace.
+  case "$authority" in
+    *[!][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:%-]*) return 1 ;;
+  esac
 
   case "$authority" in
     \[*\])    host="$authority"; port="" ;;

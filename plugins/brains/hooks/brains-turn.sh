@@ -93,11 +93,22 @@ _mode="turn"
 [ -n "$PROMPT" ] || _mode="stop"
 log() { mkdir -p "$STATE_DIR" 2>/dev/null; printf '[%s] [%s] %s\n' "$(date -u +%FT%TZ)" "$_mode" "$*" >> "$LOG" 2>/dev/null; }
 
-if ! brains_resolve_credential "$BASE"; then
+# A busy machine can pass the time limit of the read, which says nothing about
+# the sign-in, so a file is read once more. Never the keychain: each read of it
+# can show the user a prompt.
+_resolved=1
+brains_resolve_credential "$BASE" || _resolved=0
+if [ "$_resolved" = "0" ] && [ "$BRAINS_CRED_STATE" = "indeterminate" ] &&
+   { [ -n "${BRAINS_CLAUDE_CREDENTIALS_FILE:-}" ] || ! command -v security >/dev/null 2>&1; }; then
+  _brains_cfg_suffix="again.$RANDOM"
+  brains_resolve_credential "$BASE" && _resolved=1
+fi
+if [ "$_resolved" = "0" ]; then
   # No credential, or more than one that could be the right one. Record it so
   # the session-start hook can say so once, then behave exactly as before:
   # no request, no error, no noise on this turn.
   brains_health_note ingest "$BRAINS_URL_INGEST" "$BRAINS_CRED_STATE"
+  [ "$BRAINS_CRED_STATE" = "no-credential" ] || log "capture: not sent, sign-in $BRAINS_CRED_STATE"
   exit 0
 fi
 
