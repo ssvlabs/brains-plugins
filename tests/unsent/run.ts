@@ -155,6 +155,8 @@ class Rig {
     while (Date.now() < end) { if (!busy()) { await sleep(60); if (!busy()) return; } await sleep(40); }
     this.problems.push("background work did not end");
   }
+  // The server has refused an expired token, so the hook now waits for a renewal.
+  async refused() { for (let i = 0; i < 400 && !this.requests.some((q) => q.answer === 401); i++) await sleep(25); }
   texts(session: string, account = "alice") { return (this.stored[account] ?? []).filter((t) => t.session === session).map((t) => t.content); }
   check(name: string, ok: unknown, detail: unknown = "") { if (!ok) this.problems.push(`${name}: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`); }
   same(name: string, got: unknown, want: unknown) { this.check(name, JSON.stringify(got) === JSON.stringify(want), { got, want }); }
@@ -203,17 +205,18 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     await r.turn("s", 0);
     r.expired.add("tok-a1");
     await r.user("s", "question 1");
-    await sleep(1500); r.signIn("tok-a2", "alice"); await r.idle();
+    await r.refused(); r.signIn("tok-a2", "alice"); await r.idle();
     r.same("stored", r.texts("s"), [...pair(0), "question 1"]);
     r.check("logged as renewed", r.log().includes("capture user: ok after renewal"), r.log());
   },
   "another user who signs in while the hook waits for a renewal gets nothing": async (r) => {
     r.expired.add("tok-a1");
     await r.user("s", "question 1");
-    await sleep(1500); r.signIn("tok-b1", "bob"); await r.idle();
+    await r.refused(); r.signIn("tok-b1", "bob"); await r.idle();
     await r.turn("s", 2);
     r.same("bob", r.texts("s", "bob"), pair(2));
     r.same("one record stays", r.records().length, 1);
+    r.check("logged", r.log().includes("capture user: kept, the account"), r.log());
   },
   "a 200 answer that is not the server's keeps the turn": async (r) => {
     r.answer = () => "portal";
@@ -237,14 +240,44 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.answer = (b) => (b.content === "question 1" ? "store-then-stall" : "ok");
     await r.user("s", "question 1"); await r.idle();
     r.answer = (b) => (b.content === "question 1" ? 500 : "ok");
-    for (const n of [2, 3, 4, 5, 6]) await r.turn("s", n);
+    for (const n of [2, 3, 4, 5, 6, 7]) await r.turn("s", n);
     r.answer = () => "ok";
-    await r.turn("s", 7);
-    r.same("once and in order", r.texts("s"), ["question 1", ...pair(2, 3, 4, 5, 6, 7)]);
+    await r.turn("s", 8);
+    r.same("once and in order", r.texts("s"), ["question 1", ...pair(2, 3, 4, 5, 6, 7, 8)]);
+  },
+  "a reply with white space around it is found, and is sent as the hook had it": async (r) => {
+    await r.down();
+    const { prompt_id } = await r.user("s", "  question 1\n");
+    r.row("s", { type: "assistant", message: { id: "w", content: [{ type: "text", text: "\n\n answer 1 \n" }] } });
+    await r.hook({ session_id: "s", transcript_path: r.transcript("s"), prompt_id, last_assistant_message: "answer 1" });
+    await r.idle(); r.up();
+    await r.turn("s", 2);
+    r.same("all", r.texts("s"), ["  question 1", "answer 1", ...pair(2)]);
+  },
+  "a transcript that moved during the session still gives the older turns": async (r) => {
+    await r.down(); await r.turn("s", 1);
+    const moved = join(r.dir, "moved.jsonl");
+    await r.hook({ session_id: "s", transcript_path: moved, prompt_id: "44444444-0000-4000-8000-000000000000", prompt: "question 2" });
+    await r.idle(); r.up();
+    writeFileSync(moved, JSON.stringify({ type: "user", promptId: "44444444-0000-4000-8000-000000000000", message: { role: "user", content: "question 2" } }) + "\n");
+    await r.turn("s", 3);
+    r.same("all", r.texts("s"), [...pair(1), "question 2", ...pair(3)]);
+  },
+  "a machine with sha256sum and no shasum also keeps the turns": async (r) => {
+    const bin = join(r.dir, "bin");
+    mkdirSync(bin);
+    for (const dir of process.env.PATH!.split(":").reverse()) {
+      if (existsSync(dir)) for (const f of readdirSync(dir)) if (f !== "shasum" && f !== "sha256sum") { rmSync(join(bin, f), { force: true }); symlinkSync(join(dir, f), join(bin, f)); }
+    }
+    writeFileSync(join(bin, "sha256sum"), "#!/bin/sh\nexec openssl dgst -sha256 -r\n", { mode: 0o755 });
+    const env = { PATH: bin };
+    await r.down(); await r.user("s", "question 1", { env }); await r.idle(); r.up();
+    await r.user("s", "question 2", { env }); await r.idle();
+    r.same("both", r.texts("s"), ["question 1", "question 2"]);
   },
   "a link in place of a record folder is not followed": async (r) => {
     const other = join(r.dir, "other");
-    mkdirSync(other); writeFileSync(join(other, "1-mine"), "keep"); writeFileSync(join(other, "transcript"), "keep");
+    mkdirSync(other); writeFileSync(join(other, "1-mine"), "keep"); writeFileSync(join(other, "transcript-1"), "keep");
     mkdirSync(join(r.state, "unsent", "s"), { recursive: true });
     symlinkSync(other, join(r.state, "unsent", "s", "s")); symlinkSync(other, join(r.state, "unsent", "s", "t"));
     await r.turn("s", 1);
@@ -317,7 +350,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     const { prompt_id } = await r.user("s", long); await r.idle();
     await r.down(); await r.reply("s", prompt_id, long); await r.idle(); r.up();
     await r.user("s", "short"); await r.idle();
-    r.same("lengths", r.texts("s").map((t) => t.length), [long.trimEnd().length, long.trimEnd().length, 5].map((n, i) => i < 2 ? r.texts("s")[0]?.length : n));
+    r.same("lengths", r.texts("s").map((t) => t.trimEnd().length), [long.trimEnd().length, long.trimEnd().length, 5]);
     r.check("content", r.texts("s")[0]?.trimEnd() === long.trimEnd() && r.texts("s")[1]?.trimEnd() === long.trimEnd(), r.log());
   },
   "a half-written line in the transcript costs only itself": async (r) => {
