@@ -514,7 +514,7 @@ const CLAUDE_OPTIONAL_REGION = [
   "",
   "When brains cannot be reached, the plugin keeps a short note of each turn it could not save and",
   "sends that turn again with one of your next turns, from the transcript that Claude Code already",
-  "keeps on your machine. The note holds ids, a time and one-way hashes. It holds no chat text and no",
+  "keeps on your machine. The note holds ids, a time, a length and one-way hashes. It holds no chat text and no",
   "token, and only your user can read it. A note is removed when brains confirms the turn, or after a",
   "week.",
   "",
