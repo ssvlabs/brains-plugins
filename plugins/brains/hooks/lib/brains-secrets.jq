@@ -64,8 +64,8 @@ def _secret_groups($separator):
 
 def _secret_rest: reduce _secret_rules[1:][] as $r (.; _secret_replace($r));
 
-# A long JSON line, divided between its objects at a text that no value can hold. Each part keeps
-# its quotes, because a rule for a quoted value looks for them.
+# A long JSON line, divided between its objects at a text that no value in double quotes can hold.
+# Each part keeps its quotes, because a rule for a quoted value looks for them.
 def _secret_long_line:
   _secret_groups("\"},{\"") as $parts | ($parts | length - 1) as $last
   | [ range($last + 1) as $i

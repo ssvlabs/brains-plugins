@@ -988,6 +988,26 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.check("a new id for the text with a secret", id("s").startsWith(secret.prompt_id) && !old.includes(id("s")), [id("s"), old]);
     r.check("the same id for the other one, which the server can have", old.includes(id("t")), [id("t"), old]);
   },
+  "the id is in the record before the first request": async (r) => {
+    r.answer = () => "store-then-stall";
+    await r.user("s", "question 1");
+    for (let i = 0; i < 400 && !r.requests.length; i++) await sleep(25);
+    r.same("the id that was sent", readFileSync(r.records()[0], "utf8").split("\t")[0], r.requests[0].body.turn_id);
+    await r.idle();
+  },
+  "a filter that fails for one turn does not send the turn before it again": async (r) => {
+    await r.down();
+    const { prompt_id } = await r.user("s", "question 1"); await r.idle();
+    await r.reply("s", prompt_id, "answer 1"); await r.idle();
+    r.up();
+    // The first turn has its id. jq stops for the ids of the others.
+    const env = r.before("jq", 'case "$*" in *"remove_secrets | norm"*) exit 5 ;; esac');
+    await r.user("s", "question 2", { env }); await r.idle();
+    r.same("one request", r.requests.map((q) => q.body.content), ["question 1"]);
+    r.same("the two others stay", r.records().length, 2);
+    await r.turn("s", 3);
+    r.same("all, in order", r.texts("s"), [...pair(1), "question 2", ...pair(3)]);
+  },
   "a turn whose filter takes the whole run is dropped after some tries": async (r) => {
     r.limits({ UNSENT_RUN_SECONDS: 10 });   // a busy machine needs some seconds before the filter
     const env = r.before("jq", 'case "$*" in *content:remove_secrets*) sleep 11 ;; esac');
@@ -999,6 +1019,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     const own = r.records()[0];
     await r.user("s", "question 2", { env }); await r.idle();
     r.check("dropped", !existsSync(own) && r.log().includes("dropped after 10 tries"), r.log());
+    r.check("logged", r.log().includes("the secret filter took"), r.log());
   },
   "a filter that fails sends nothing, and the turns go out when it works again": async (r) => {
     r.limits({});

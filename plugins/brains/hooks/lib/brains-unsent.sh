@@ -413,7 +413,8 @@ _unsent_session() {  # session directory, own record, own text
 
     # Decided once and written down before the first request: another version of the
     # filter could give another id, and a turn that is stored would be stored again.
-    # A record without a hash in its id has sent nothing yet.
+    # A record without a hash in its id has sent nothing yet. One of an earlier version has
+    # the hash of its full text there, and is checked again.
     began="$SECONDS"
     sent="$id"
     if [ "${id%:}" != "$id" ] || [ "${id##*:}" = "$sha" ]; then
