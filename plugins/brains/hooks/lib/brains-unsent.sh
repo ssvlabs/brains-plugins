@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # brains plugin — turns the server has not confirmed yet. Sourced by
 # brains-turn.sh after lib/brains-credential.sh; uses its log(), capture_log(),
-# ingest_once(), ingest_payload() and ingest_renew().
+# ingest_once(), ingest_payload(), ingest_renew() and HOOK_DIR.
 #
 # Each turn is recorded here BEFORE its request goes out, and the record is
 # removed when the server confirms it. The next hook sends what is left, oldest
@@ -86,9 +86,10 @@ _UNSENT_NORM='def norm: if test("\\S") then capture("^\\s*(?<t>[\\s\\S]*\\S)").t
 # The id that is sent: the record's id with a hash of the filtered text. A hash of
 # the full text would let its reader try passwords.
 _unsent_sent_id() {  # the record's id, text
-  local text
+  local text sha
   text=$(printf '%s' "$2" | jq -L "$HOOK_DIR/lib" -Rsj "include \"brains-secrets\"; $_UNSENT_NORM remove_secrets | norm" 2>/dev/null) &&
-    [ -n "$text" ] && printf '%s:%s' "${1%:*}" "$(printf '%s' "$text" | _unsent_sha)"
+    [ -n "$text" ] && sha=$(printf '%s' "$text" | _unsent_sha) && [ -n "$sha" ] &&
+    printf '%s:%s' "${1%:*}" "$sha"
 }
 
 # Record one turn. Echoes the record's path, or nothing when the turn cannot be
@@ -114,7 +115,7 @@ unsent_add() {  # session, prompt id, transcript, role, content
   ( umask 077
     mkdir -p "$dir" && _unsent_private "$dir" &&
       printf '%s\n' "$3" >"$dir/.transcript.$$" && mv -f "$dir/.transcript.$$" "$dir/transcript-$path" &&
-      _unsent_write "$dir/$name" "$2:$4:$sha" "$4" "$sha" "$ts" "$fp" 0 0 "$len" 0 ) 2>/dev/null || return 1
+      _unsent_write "$dir/$name" "$2:$4:" "$4" "$sha" "$ts" "$fp" 0 0 "$len" 0 ) 2>/dev/null || return 1
   printf '%s/%s' "$dir" "$name"
 }
 
@@ -356,7 +357,7 @@ _unsent_next() {  # session directory, last name, names out of order, "fewest" o
 # Returns 1 when the run has to stop: out of time, or the server is not taking
 # turns now.
 _unsent_session() {  # session directory, own record, own text
-  local dir own content last ahead prev f id role sha ts fp tries passed len refused sent payload failed failures stored
+  local dir own content last ahead prev f id role sha ts fp tries passed len refused sent began payload failed failures stored
   dir="$1"; own="$2"; content="$3"; last=""; ahead="/"; failed=""; failures=0; stored=0
   while _unsent_next "$dir" "$last" "$ahead" "${failed:+fewest}"; do
     [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
@@ -409,16 +410,30 @@ _unsent_session() {  # session directory, own record, own text
 
     # Decided once and written down before the first request: another version of the
     # filter could give another id, and a turn that is stored would be stored again.
+    # A record without a hash in its id has sent nothing yet.
+    began="$SECONDS"
     sent="$id"
-    if [ "${id##*:}" = "$sha" ]; then
+    if [ "${id%:}" != "$id" ]; then
       sent=$(_unsent_sent_id "$id" "$_unsent_text")
-      if [ -n "$sent" ] && [ "$sent" != "$id" ]; then
+      if [ -n "$sent" ]; then
         id="$sent"
         _unsent_write "$f" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed" "$len" "$refused" || sent=""
       fi
     fi
     payload=""
     [ -z "$sent" ] || payload=$(printf '%s' "$_unsent_text" | ingest_payload "${dir##*/}" "$role" "$sent" "$ts") || payload=""
+    # A turn whose filter needs most of a run must not hold back its session for days.
+    if [ "$SECONDS" -ge "$_unsent_stop_at" ] && [ $(((SECONDS - began) * 2)) -ge "$UNSENT_RUN_SECONDS" ]; then
+      tries=$((tries + 1))
+      log "capture $role: not sent, the secret filter took $((SECONDS - began)) seconds"
+      if [ "$tries" -ge "$UNSENT_DROP_TRIES" ]; then
+        log "capture $role: dropped after $tries tries"
+        rm -f "$f" 2>/dev/null
+      else
+        _unsent_write "$f" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed" "$len" "$refused"
+      fi
+      return 1
+    fi
     # Again, because a question to the server can have come first.
     [ "$SECONDS" -lt "$_unsent_stop_at" ] && _unsent_signed_in || return 1
     if [ -n "$payload" ]; then

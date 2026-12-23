@@ -951,6 +951,31 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.check("sent two times with one id", ids.length === 2 && ids[0] === ids[1], ids);
     r.same("stored once", r.texts("s"), ["password: [secret removed: password]", ...pair(2)]);
   },
+  "a turn without a secret keeps its id when a later filter finds one": async (r) => {
+    const file = join(r.hooks, "lib", "brains-secrets.jq");
+    const full = readFileSync(file, "utf8");
+    writeFileSync(file, "def remove_secrets: .;\n");
+    r.answer = () => "store-then-stall";
+    r.limits({});
+    await r.user("s", "password: FAKEfake0"); await r.idle();
+    r.answer = () => "ok";
+    writeFileSync(file, full);
+    await r.turn("s", 2);
+    const ids = r.requests.filter((q) => q.body.content.startsWith("password")).map((q) => q.body.turn_id);
+    r.check("sent two times with one id", ids.length === 2 && ids[0] === ids[1], ids);
+  },
+  "a turn whose filter takes the whole run is dropped after some tries": async (r) => {
+    r.limits({ UNSENT_RUN_SECONDS: 2 });
+    const env = r.before("jq", 'case "$*" in *content:remove_secrets*) sleep 3 ;; esac');
+    await r.user("s", "question 1", { env }); await r.idle();
+    r.same("not sent", r.requests.length, 0);
+    r.same("the record stays", r.records().length, 1);
+    r.check("it counts as a try", readFileSync(r.records()[0], "utf8").split("\t")[5] === "1", readFileSync(r.records()[0], "utf8"));
+    r.edit(r.records()[0], 5, "9");
+    const own = r.records()[0];
+    await r.user("s", "question 2", { env }); await r.idle();
+    r.check("dropped", !existsSync(own) && r.log().includes("dropped after 10 tries"), r.log());
+  },
   "a filter that fails sends nothing, and the turns go out when it works again": async (r) => {
     r.limits({});
     const module = join(r.hooks, "lib", "brains-secrets.jq"), good = readFileSync(module);

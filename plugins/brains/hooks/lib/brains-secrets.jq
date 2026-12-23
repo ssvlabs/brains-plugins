@@ -64,12 +64,12 @@ def _secret_groups($separator):
 
 def _secret_rest: reduce _secret_rules[1:][] as $r (.; _secret_replace($r));
 
-# Only the first rule, for private keys, reads more than one line. A long line, usually JSON, is
-# divided between its objects.
+# Only the first rule, for private keys, reads more than one line. A long JSON line is divided
+# between its objects, at a text that no value can hold.
 def remove_secrets:
   if . == "" then . else
     _secret_replace(_secret_rules[0])
     | _secret_groups("\n")
-    | map(if length > 40000 then _secret_groups("},") | map(_secret_rest) | join("},") else _secret_rest end)
+    | map(if length > 40000 then _secret_groups("\"},{\"") | map(_secret_rest) | join("\"},{\"") else _secret_rest end)
     | join("\n")
   end;
