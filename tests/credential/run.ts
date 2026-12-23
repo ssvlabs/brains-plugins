@@ -16,6 +16,7 @@
 // Run:   bun run tests/credential/run.ts
 
 import "../no-banners.ts";
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1387,6 +1388,11 @@ section("an expired client sign-in is not a sign-out — no note, one retry, and
     const store = fixture("retry-renewed", {
       mcpOAuth: { "a|1": { accessToken: "tok-expired-turn", serverUrl: `${ORIGIN}/mcp`, serverName: "brains" } },
     });
+    // An earlier turn stored whose sign-in this is. Without that the turn is not sent
+    // again, because the new sign-in can be of another user.
+    const signIn = createHash("sha256").update(`header = "Authorization: Bearer tok-expired-turn"\n${ORIGIN}/ingest/claude`).digest("hex").slice(0, 16);
+    mkdirSync(join(state, "unsent", "acct"), { recursive: true });
+    writeFileSync(join(state, "unsent", "acct", signIn), "a".repeat(32) + "\n");
     const mark = readHits().length;
     const r = runTurn(state, store, "retry-renewed");
     check("the hook does not wait for the retry", r.status === 0 && waitPosts(mark, 1, 40).length === 1, String(r.status));

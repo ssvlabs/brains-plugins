@@ -882,7 +882,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
   "a hostile session id makes no path": async (r) => {
     for (const s of ["../../escape", ".", "..", "a/b"]) await r.hook({ session_id: s, transcript_path: r.transcript("x"), prompt_id: "33333333-0000-4000-8000-000000000000", prompt: "hi" });
     await r.idle();
-    r.check("no record", !existsSync(join(r.state, "unsent")), r.records());
+    r.check("no record", !existsSync(join(r.state, "unsent", "s")), r.records());
     r.same("each turn is still sent once", r.requests.length, 4);
   },
   "the records hold no text and no token, for the user only": async (r) => {

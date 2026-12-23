@@ -182,8 +182,8 @@ ingest_send() {  # role, payload
   ingest_once "$2"
   if [ "$_outcome" != "expired" ]; then
     capture_log "$1" "$_outcome"
-    # For the turn that finds this sign-in expired.
-    [ "$_outcome" != "ok" ] || _unsent_meet_account
+    # For the turn that finds this sign-in expired; a configured token has no renewal.
+    [ "$_outcome:$BRAINS_CRED_SOURCE" != "ok:claude-oauth" ] || _unsent_meet_account
     return 0
   fi
   ingest_renew || { capture_log "$1" expired; return 0; }
