@@ -156,7 +156,27 @@ const CLAUDE_HOOK_EVENTS: Record<string, HookGroup[]> = {
       ],
     },
   ],
+  PostToolUse: [
+    {
+      matcher: "mcp__(plugin_brains_)?brains__.*",
+      hooks: [
+        {
+          type: "command",
+          command: 'BRAINS_STATE_DIR="${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PLUGIN_ROOT}"/hooks/brains-account.sh',
+        },
+      ],
+    },
+  ],
   PostToolUseFailure: [
+    {
+      matcher: "mcp__(plugin_brains_)?brains__.*",
+      hooks: [
+        {
+          type: "command",
+          command: 'BRAINS_STATE_DIR="${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PLUGIN_ROOT}"/hooks/brains-account.sh',
+        },
+      ],
+    },
     {
       matcher: "mcp__brains__.*",
       hooks: [

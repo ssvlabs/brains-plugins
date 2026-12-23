@@ -63,6 +63,9 @@ if [ -r "$CRED_LIB" ]; then
   . "$HOOK_DIR/lib/brains-unsent.sh" 2>/dev/null && unsent_prune
 fi
 
+# In the background: the first turn can come after this sign-in has expired.
+"$HOOK_DIR/brains-account.sh" start
+
 # 5. Inbox engine (device report + full inbox + ack). Emits its own context,
 #    including the one-time capture-off signal when no credential resolves.
 [ -x "$LIB" ] && "$LIB" startup "$SESSION"

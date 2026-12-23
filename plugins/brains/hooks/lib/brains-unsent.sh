@@ -8,7 +8,8 @@
 # first, with the text read again from the client's transcript file.
 #
 #   unsent/acct/<sign-in>            the account key the server gave that sign-in
-#                                    ("-" when it gave none)
+#                                    ("-" when it gave none); brains-account.sh asks early
+#   unsent/.look                     when brains-account.sh looks next
 #   unsent/s/<session>/transcript-<hash>   the full path of the file where the client
 #                                    keeps this conversation; more than one when it moved
 #   unsent/s/<session>/<ms>-<role>-<pid>
@@ -206,8 +207,14 @@ _unsent_learn_account() {
   a=$(printf '%s' "$BRAINS_HTTP_BODY" | jq -r '.account // empty' 2>/dev/null)
   _unsent_is_account "$a" && [ -n "$_unsent_fp" ] || return 1
   [ -z "$(_unsent_account_of "$_unsent_fp")" ] || return 0
-  ( umask 077; mkdir -p "$(unsent_dir)/acct" && [ ! -L "$(unsent_dir)/acct" ] &&
-      printf '%s\n' "$a" >"$(unsent_dir)/acct/$_unsent_fp" ) 2>/dev/null
+  _unsent_keep_account "$a"
+}
+_unsent_no_account() { [ -e "$(unsent_dir)/acct/$_unsent_fp" ] || _unsent_keep_account -; }
+# Written in one step, because two hooks can do it at the same time as a third one reads it.
+_unsent_keep_account() {  # account or -
+  local d tmp
+  d="$(unsent_dir)/acct"; tmp="$d/.$_unsent_fp.$$.$RANDOM"
+  ( umask 077; mkdir -p "$d" && [ ! -L "$d" ] && printf '%s\n' "$1" >"$tmp" && mv -f "$tmp" "$d/$_unsent_fp" ) 2>/dev/null
 }
 
 # Ask the server whose sign-in this is. It is a question without text, and it also
@@ -216,7 +223,6 @@ _unsent_learn_account() {
 # checks the sign-in first and then refuses the question as an incomplete turn.
 # 2: no answer.
 _unsent_ask() {  # seconds
-  local f
   [ "$SECONDS" -lt "$_unsent_stop_at" ] && _unsent_signed_in || return 2
   ingest_once '{"probe":true}' "${1:-20}"
   if [ "$_outcome" = "ok" ]; then
@@ -226,9 +232,7 @@ _unsent_ask() {  # seconds
   fi
   [ "${BRAINS_HTTP_CODE:-}" = "400" ] || return 2
   _unsent_no_accounts=1
-  f="$(unsent_dir)/acct/$_unsent_fp"
-  [ -e "$f" ] ||
-    ( umask 077; mkdir -p "${f%/*}" && [ ! -L "${f%/*}" ] && printf '%s\n' - >"$f" ) 2>/dev/null
+  _unsent_no_account
   return 1
 }
 
