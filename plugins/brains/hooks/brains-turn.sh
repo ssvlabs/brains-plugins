@@ -175,12 +175,20 @@ ingest_renew() {
 
 # A turn without a record: sent now, and not again later.
 ingest_send() {  # role, payload
+  local old
+  old=$(unsent_fingerprint)
   ingest_once "$2"
   if [ "$_outcome" != "expired" ]; then
     capture_log "$1" "$_outcome"
     return 0
   fi
   ingest_renew || { capture_log "$1" expired; return 0; }
+  # Another user can have signed in during the wait.
+  _unsent_stop_at=$((SECONDS + UNSENT_RUN_SECONDS))
+  if ! _unsent_same_account "$old"; then
+    log "capture $1: not sent, the account of its sign-in is not known to be this one"
+    return 0
+  fi
   ingest_once "$2"
   if [ "$_outcome" = "ok" ]; then
     log "capture $1: ok after renewal status=${BRAINS_HTTP_CODE:-none} source=$BRAINS_CRED_SOURCE"

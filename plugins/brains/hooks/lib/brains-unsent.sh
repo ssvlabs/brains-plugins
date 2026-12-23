@@ -53,23 +53,26 @@ unsent_fingerprint() {
     _unsent_sha
 }
 
-# Is this still the sign-in of the machine? A run can last a minute, and nothing may
-# be sent after a sign-out. Read again at most once in a second. In a subshell that
+# Is this still the sign-in of the machine? Asked before each request, because a run can
+# last a minute and nothing may be sent after a sign-out. A read is good for two seconds,
+# so a turn sent at once reads the keychain only once. The new read is in a subshell that
 # forgets the one in use first, because a read removes it.
 _unsent_signed_in() {
   local now
-  [ "$SECONDS" -ne "$_unsent_read_at" ] || return 0
+  [ $((SECONDS - _unsent_read_at)) -ge 2 ] || return 0
   now=$(
     BRAINS_CRED_CONFIG=""; _brains_cfg_suffix="check.$RANDOM"
     trap 'brains_cred_return "$BRAINS_CRED_CONFIG"' EXIT
     ! brains_resolve_credential "$BASE" >/dev/null 2>&1 || unsent_fingerprint
   )
+  _unsent_read_at="$SECONDS"
   if [ "$now" != "$_unsent_fp" ]; then
+    # Renewed or replaced: ask now whose the old one was, or nothing ever says it.
+    [ -z "$now" ] || _unsent_meet_account
     log "capture: stopped, the sign-in changed or could not be read; the turns are kept"
     _unsent_stop_at=0   # for all sessions
     return 1
   fi
-  _unsent_read_at="$SECONDS"
 }
 
 _unsent_sha() {  # stdin
@@ -214,7 +217,7 @@ _unsent_learn_account() {
 # 2: no answer.
 _unsent_ask() {  # seconds
   local f
-  [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 2
+  [ "$SECONDS" -lt "$_unsent_stop_at" ] && _unsent_signed_in || return 2
   ingest_once '{"probe":true}' "${1:-20}"
   if [ "$_outcome" = "ok" ]; then
     _unsent_learn_account && return 0
@@ -348,7 +351,7 @@ _unsent_session() {  # session directory, own record, own text
   local dir own content last ahead prev f id role sha ts fp tries passed len refused payload failed failures stored
   dir="$1"; own="$2"; content="$3"; last=""; ahead="/"; failed=""; failures=0; stored=0
   while _unsent_next "$dir" "$last" "$ahead" "${failed:+fewest}"; do
-    [ "$SECONDS" -lt "$_unsent_stop_at" ] && _unsent_signed_in || return 1
+    [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
     f="$_unsent_file"; prev="$last"
     if [ -n "$failed" ]; then ahead="$ahead${f##*/}/"; else last="${f##*/}"; fi
     id=""; role=""; sha=""; ts=""; fp=""; tries=""; passed=""; len=""; refused=""
@@ -505,7 +508,6 @@ unsent_send() {  # own record, own text
   _unsent_fp=$(unsent_fingerprint)
   _unsent_stop_at=$((SECONDS + UNSENT_RUN_SECONDS))
   _unsent_lock "$dir" "$UNSENT_LOCK_TRIES" || return 0
-  _unsent_signed_in || return 0
   _unsent_meet_account
   _unsent_session "$dir" "$1" "$2" || return 0
   unsent_unlock

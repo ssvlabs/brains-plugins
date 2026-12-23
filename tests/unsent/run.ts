@@ -34,7 +34,7 @@ if (!process.env.BRAINS_TEST_HOOKS) {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Turn = { session: string; role: string; content: string; id?: string; ts?: string };
-type Answer = "ok" | "slow" | "stall" | "hang" | "portal" | "store-then-stall" | number;
+type Answer = "ok" | "slow" | "stall" | "hang" | "portal" | "store-then-stall" | "long" | "long-403" | number;
 
 class Rig {
   dir: string; state: string; store: string;
@@ -104,6 +104,7 @@ class Rig {
       await sleep(1_500);
       this.open[s]--;
     }
+    if (answer === "long-403") { await sleep(3_000); return Response.json({ error: "no" }, { status: 403 }); }
     if (answer === "hang") { await sleep(60_000); return new Response("late"); }
     if (answer === "stall") { await sleep(8_000); return new Response("late"); }
     const turns = (this.stored[account] ??= []);
@@ -115,6 +116,7 @@ class Rig {
         Math.abs(Date.parse(ts) - Date.parse(last.ts!)) < 30_000);
     if (!repeat) turns.push({ session: body.session_id, role: body.role, content: body.content, id, ts });
     if (answer === "store-then-stall") { await sleep(8_000); }
+    if (answer === "long") { await sleep(3_000); }
     return Response.json({ ok: true, page_id: 1, ...(repeat ? { deduped: true } : {}), ...(id ? { account: this.key(account) } : {}) });
   }
   key(account: string) { return Buffer.from(account.padEnd(16, "0")).toString("hex").slice(0, 32); }
@@ -791,7 +793,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     for (const [n, token] of [[1, ""], [2, "tok-b1"]] as const) {
       await r.down(); await r.turn("s", n); r.up();
       const before = r.requests.length;
-      r.answer = () => "slow";
+      r.answer = () => "long";
       const run = r.user("s", `next ${n}`);
       for (let i = 0; i < 400 && r.requests.length === before; i++) await sleep(25);
       r.signIn(token, token ? "bob" : undefined);
@@ -803,6 +805,43 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     }
     r.same("all arrive for their account", r.texts("s"), [...pair(0, 1), "next 1", "last 1", ...pair(2), "next 2", "last 2"]);
     r.same("nothing for the other account", r.texts("s", "bob"), []);
+  },
+  "a server question is not asked after a sign-out": async (r) => {
+    await r.turn("s", 1);
+    const probes = r.probes, before = r.requests.length;
+    r.answer = () => "long-403";
+    const run = r.user("s", "question 2");
+    for (let i = 0; i < 400 && r.requests.length === before; i++) await sleep(25);
+    r.signIn("");
+    await run; await r.idle();
+    r.same("questions", r.probes - probes, 0);
+    r.same("the turn is kept", r.records().length, 1);
+  },
+  "a sign-in renewed while a hook waits for the lock loses no turn": async (r) => {
+    await r.turn("s", 0);
+    r.answer = (b) => b.content === "question 1" ? "long" : "ok";
+    await r.user("s", "question 1");
+    await r.locked("s");
+    r.signIn("tok-a2", "alice");
+    await r.user("s", "question 2");
+    r.signIn("tok-a3", "alice");
+    await r.idle();
+    await r.turn("s", 3);
+    r.same("all, once", r.texts("s"), [...pair(0), "question 1", "question 2", ...pair(3)]);
+    r.same("no record is left", r.records().length, 0);
+  },
+  "a turn without a prompt id never goes to another account after a renewal": async (r) => {
+    await r.turn("s", 1);
+    for (const [token, account] of [["tok-b1", "bob"], ["tok-a2", "alice"]] as const) {
+      r.signIn("tok-a1", "alice"); r.expired.add("tok-a1"); r.requests.length = 0;
+      await r.user("s", `for ${account}`, { noId: true });
+      await r.refused(); r.signIn(token, account);
+      const done = () => r.log().includes("capture user: not sent") && (account === "bob" || r.sent("for alice") === 2);
+      for (let i = 0; i < 800 && !done() && !r.texts("s", "bob").length; i++) await sleep(25);
+      await r.idle();
+    }
+    r.same("bob", r.texts("s", "bob"), []);
+    r.same("alice", r.texts("s"), [...pair(1), "for alice"]);
   },
   "turns made while signed out are never sent": async (r) => {
     await r.turn("s", 1);
