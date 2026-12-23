@@ -937,6 +937,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
       ids.push(r.stored.alice.find((t) => t.session === session)!.id!);
     }
     r.check("the same id for two passwords", ids[0] && ids[0] === ids[1], ids);
+    r.check("the id names its prompt and role", ids[0].startsWith("55555555-0000-4000-8000-000000000000:user:"), ids);
   },
   "a filter that fails sends nothing, and the turns go out when it works again": async (r) => {
     r.limits({});
@@ -947,12 +948,26 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     writeFileSync(module, "def broken: {;\n");
     const { prompt_id } = await r.user("s", "question 2"); await r.idle();
     r.same("no request", r.requests.filter((q) => q.body.content).length, 0);
-    r.same("the records of the first turn stay", r.records().length, 2);
-    r.check("logged", /capture user: (unfiltered|not sent, the secret filter failed)/.test(r.log()), r.log());
+    r.same("the records stay", r.records().length, 3);
+    r.check("logged", r.log().includes(": unfiltered"), r.log());
     writeFileSync(module, good);
     for (const f of r.records()) utimesSync(f, Date.now() / 1000 - 120, Date.now() / 1000 - 120);
     await r.reply("s", prompt_id, "answer 2"); await r.idle();
-    r.same("sent later", r.texts("s"), [...pair(1), "answer 2"]);
+    r.same("all sent later, in order", r.texts("s"), pair(1, 2));
+  },
+  "a filter that fails only for the request body keeps the record": async (r) => {
+    // jq stops for the request body, and works for the id.
+    const env = r.before("jq", 'case "$*" in *content:remove_secrets*) exit 5 ;; esac');
+    const { prompt_id } = await r.user("s", "question 1", { env }); await r.idle();
+    r.same("no request", r.requests.length, 0);
+    r.same("the record stays", r.records().length, 1);
+    r.check("it counts as a try", readFileSync(r.records()[0], "utf8").split("\t")[5] === "1", readFileSync(r.records()[0], "utf8"));
+    r.check("logged", r.log().includes("capture user: unfiltered"), r.log());
+    await r.user("t", "question 2", { env, noId: true }); await r.idle();
+    r.check("a turn without a record is not sent", r.requests.length === 0 && r.log().includes("not sent, the secret filter failed"), r.log());
+    for (const f of r.records()) utimesSync(f, Date.now() / 1000 - 120, Date.now() / 1000 - 120);
+    await r.reply("s", prompt_id, "answer 1"); await r.idle();
+    r.same("sent later, in order", r.texts("s"), pair(1));
   },
   "records older than a week are removed at session start": async (r) => {
     await r.down(); await r.turn("s", 1); await r.turn("s", 2);

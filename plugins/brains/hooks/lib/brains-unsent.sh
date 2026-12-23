@@ -83,25 +83,29 @@ _unsent_sha() {  # stdin
 # the end from the end: `\s+$` takes minutes on a long run of spaces.
 _UNSENT_NORM='def norm: if test("\\S") then capture("^\\s*(?<t>[\\s\\S]*\\S)").t else "" end;'
 
+# The id that is sent: the record's id with a hash of the filtered text. The hash in
+# the record is of the full text, and would let its reader try passwords.
+_unsent_sent_id() {  # the record's id, text
+  local text
+  text=$(printf '%s' "$2" | jq -L "$HOOK_DIR/lib" -Rsj "include \"brains-secrets\"; $_UNSENT_NORM remove_secrets | norm" 2>/dev/null) &&
+    [ -n "$text" ] && printf '%s:%s' "${1%:*}" "$(printf '%s' "$text" | _unsent_sha)"
+}
+
 # Record one turn. Echoes the record's path, or nothing when the turn cannot be
 # found again later (a client that names no prompt id); it is then sent once.
 unsent_add() {  # session, prompt id, transcript, role, content
-  local dir stamp ms ts fp sha sent len name path
+  local dir stamp ms ts fp sha len name path
   case "$1" in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac
   case "$2" in ''|-*|*[!A-Za-z0-9-]*) return 1 ;; esac
   [ "${#2}" -le 64 ] || return 1
   [ -n "$3" ] || return 1
   fp=$(unsent_fingerprint)
   sha=$(printf '%s' "$5" | jq -Rsj "$_UNSENT_NORM norm" 2>/dev/null | _unsent_sha)
-  # The id leaves the machine, so its hash is of the text that is sent: a hash of the
-  # full text would let its reader try passwords. Without the filter there is no id.
-  sent=$(printf '%s' "$5" | jq -L "$HOOK_DIR/lib" -Rsj "include \"brains-secrets\"; $_UNSENT_NORM remove_secrets | norm" 2>/dev/null) || return 1
-  sent=$(printf '%s' "$sent" | _unsent_sha)
   len=$(printf '%s' "$5" | jq -Rs "$_UNSENT_NORM norm | length" 2>/dev/null)
   path=$(printf '%s' "$3" | _unsent_sha)
   stamp=$(jq -nr 'now | "\(. * 1000 | floor) \(floor | todate)"' 2>/dev/null)
   ms="${stamp%% *}"; ts="${stamp#* }"
-  [ -n "$fp" ] && [ -n "$sha" ] && [ -n "$sent" ] && [ -n "$path" ] && [ "${len:-0}" -gt 0 ] || return 1
+  [ -n "$fp" ] && [ -n "$sha" ] && [ -n "$path" ] && [ "${len:-0}" -gt 0 ] || return 1
   case "$ms" in ''|*[!0-9]*) return 1 ;; esac
   dir="$(unsent_dir)/s/$1"
   # The account of this sign-in is kept as long as this record can need it.
@@ -110,7 +114,7 @@ unsent_add() {  # session, prompt id, transcript, role, content
   ( umask 077
     mkdir -p "$dir" && _unsent_private "$dir" &&
       printf '%s\n' "$3" >"$dir/.transcript.$$" && mv -f "$dir/.transcript.$$" "$dir/transcript-$path" &&
-      _unsent_write "$dir/$name" "$2:$4:$sent" "$4" "$sha" "$ts" "$fp" 0 0 "$len" 0 ) 2>/dev/null || return 1
+      _unsent_write "$dir/$name" "$2:$4:$sha" "$4" "$sha" "$ts" "$fp" 0 0 "$len" 0 ) 2>/dev/null || return 1
   printf '%s/%s' "$dir" "$name"
 }
 
@@ -403,7 +407,8 @@ _unsent_session() {  # session directory, own record, own text
       continue
     fi
 
-    payload=$(printf '%s' "$_unsent_text" | ingest_payload "${dir##*/}" "$role" "$id" "$ts")
+    payload=$(sent=$(_unsent_sent_id "$id" "$_unsent_text") &&
+      printf '%s' "$_unsent_text" | ingest_payload "${dir##*/}" "$role" "$sent" "$ts") || payload=""
     # Again, because a question to the server can have come first.
     [ "$SECONDS" -lt "$_unsent_stop_at" ] && _unsent_signed_in || return 1
     if [ -n "$payload" ]; then

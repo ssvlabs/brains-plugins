@@ -53,10 +53,14 @@ def _secret_replace($r):
 # Lines in groups of about this many characters: jq counts each match from the start of its string,
 # so many matches in one long string take time with the square of its length.
 def _secret_groups:
-  reduce (split("\n") | .[]) as $line ([[], 0, []];
-      if .[1] > 20000 then [.[0] + [.[2] | join("\n")], ($line | length), [$line]]
-      else [.[0], .[1] + ($line | length), .[2] + [$line]] end)
-  | .[0] + [.[2] | join("\n")];
+  split("\n") as $lines
+  | [ foreach range($lines | length) as $i ({size: 0};
+        (.size + ($lines[$i] | length) + 1) as $size
+        | if $size > 20000 then {size: 0, end: ($i + 1)} else {size: $size} end;
+        .end // empty) ] as $ends
+  | ([0] + $ends) as $starts
+  | [ range($starts | length) as $i | $lines[$starts[$i]:($ends[$i] // ($lines | length))]
+      | select(length > 0) | join("\n") ];
 
 # Only the first rule, for private keys, reads more than one line.
 def remove_secrets:
