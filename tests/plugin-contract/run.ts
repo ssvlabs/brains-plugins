@@ -1420,13 +1420,15 @@ if (!claudeOnPath) {
   }
 }
 
-assert(core.includes("<!-- brains:core:start v=9 -->"), "core marker must be v9");
+assert(core.includes("<!-- brains:core:start v=10 -->"), "core marker must be v10");
 for (const signal of [
   "Query brains reflexively",
   "list_calendar_events",
   "calendar page update time is not event time",
   "`search` for exact terms",
   "`query_pages` for conceptual requests",
+  // An address of a person who is only in Cc is in no page text, so `search` cannot find it.
+  "`list_entities type=person q=<name>` for someone's email address",
   "`get_page` only after",
   "fetch_from_integration",
   // Live recovery is provider-neutral: installs (Outlook, OneDrive, …) are not served by
@@ -1505,12 +1507,12 @@ const CORE_CAPTURE_REGION = [
 // markers: text above the start marker or below the end marker is injected just the same. The marker
 // line is inside the pin, so the v= bump both suites assert stays part of the same edit.
 const CORE_BODY = [
-  "<!-- brains:core:start v=9 -->",
+  "<!-- brains:core:start v=10 -->",
   "# brains — your memory layer",
   "",
   "You have a memory layer called **brains** (the `brains` MCP server). It holds the",
-  "user's Gmail, Calendar, Drive, and prior AI conversations as queryable pages.",
-  "Treat it as a first-class source of truth about the user's life and work.",
+  "user's Gmail, Calendar, Drive, and AI chats as pages.",
+  "Treat it as a source of truth about the user's life and work.",
   "",
   "**Query brains reflexively.** If a request depends on a person, project,",
   "meeting, email, document, prior discussion, or \"what did I see,\" look in brains",
@@ -1520,13 +1522,13 @@ const CORE_BODY = [
   "",
   "**Use the cheapest useful read.** Cache `whoami` and `list_integrations` once",
   "per session. Use `list_pages` for recents, `search` for exact terms,",
-  "`query_pages` for conceptual requests, and `get_page` only after a result",
-  "supplies a slug. If expected mail, calendar or file data is missing, pull it",
-  "live (Gmail/Calendar/Drive: `fetch_from_integration`; Outlook, OneDrive, other",
-  "installs: read actions via `act_on_integration`), then re-read. After ~5 empty",
-  "live searches for one fact, stop and report what you tried. If you find the",
-  "source but can't read it, say what you found and stop. Never guess. Chain",
-  "dependent reads; don't fan them out.",
+  "`query_pages` for conceptual requests, `list_entities type=person q=<name>` for",
+  "someone's email address, and `get_page` only after a result supplies a slug. If",
+  "expected mail, calendar or file data is missing, pull it live (Gmail/Calendar/Drive:",
+  "`fetch_from_integration`; Outlook, OneDrive, other installs: read actions via",
+  "`act_on_integration`), then re-read. After ~5 empty live searches for one fact,",
+  "stop and report what you tried. If you find the source but can't read it, say",
+  "what you found and stop. Never guess. Chain dependent reads; don't fan them out.",
   "",
   "For schedules and agendas, use `list_calendar_events start=… end=…`; calendar",
   "page update time is not event time. Name the source page's `title` and `type`,",
@@ -1541,12 +1543,11 @@ const CORE_BODY = [
   "routinely there; do call it when asked, and where the hooks don't run (claude.ai",
   "web) it is the only path.",
   "",
-  "**The skills carry the detail** — load the one that fits the moment:",
+  "**The skills carry the detail** — load the one that fits:",
   "`brains-read` (querying memory), `brains-write` (sending/creating),",
   "`brains-agenda` (schedule/plan shape), `brains-build`",
   "(boards/automations/workflows), `brains-integrations` (install/upgrade),",
-  "`brains-nudges` (feature suggestions), and `brains-feedback` (bug reports,",
-  "feedback).",
+  "`brains-nudges` (feature suggestions), and `brains-feedback` (bugs, ideas).",
   "",
   "On a non-transient brains tool error or user frustration with brains, note the",
   "error and what you were doing, then offer one quiet trailing line to report it,",
@@ -1555,7 +1556,7 @@ const CORE_BODY = [
   "(it owns the redaction rules).",
   "",
   "**Custom layer.** Your operator may ship a personal layer (voice, profile,",
-  "overrides), injected right after this core from `.codex/USER.md` or",
+  "overrides), injected after this core from `.codex/USER.md` or",
   "`.claude/USER.md`. If present, it OVERRIDES the defaults above.",
   "<!-- brains:core:end -->",
 ].join("\n");
@@ -1781,6 +1782,9 @@ for (const signal of [
   "after ~5 empty results for one fact, stop and tell the user what you searched",
   "tell the user what you found and that you couldn't read it, then stop",
   "gmail-inbox `search_emails` action",
+  // A name can fit two people, and the address goes into an invite or a mail.
+  "`list_entities type=person q=<name>` — a person's email address, in `correspondents`",
+  "ask the user when more than one person fits or a row says `uncertain`",
 ]) {
   assert(readSkillNormalized.includes(signal), `brains-read is missing live-search signal: ${signal}`);
 }
