@@ -989,8 +989,8 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.check("the same id for the other one, which the server can have", old.includes(id("t")), [id("t"), old]);
   },
   "a turn whose filter takes the whole run is dropped after some tries": async (r) => {
-    r.limits({ UNSENT_RUN_SECONDS: 2 });
-    const env = r.before("jq", 'case "$*" in *content:remove_secrets*) sleep 3 ;; esac');
+    r.limits({ UNSENT_RUN_SECONDS: 10 });   // a busy machine needs some seconds before the filter
+    const env = r.before("jq", 'case "$*" in *content:remove_secrets*) sleep 11 ;; esac');
     await r.user("s", "question 1", { env }); await r.idle();
     r.same("not sent", r.requests.length, 0);
     r.same("the record stays", r.records().length, 1);
