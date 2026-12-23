@@ -139,7 +139,7 @@ class Rig {
   }
   lock(session: string) { return join(this.state, "unsent", "s", session, ".lock"); }
   async locked(session: string) {
-    const pid = join(this.lock(session), "pid");
+    const pid = this.lock(session);
     for (let i = 0; i < 1200; i++) { if (existsSync(pid) && readFileSync(pid, "utf8").trim()) return pid; await sleep(25); }
     throw new Error("no hook took the lock");
   }
@@ -451,11 +451,13 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.same("all arrive", r.texts("s"), pair(1, 2, 3, 4));
   },
   "two hooks of one session never send at the same time": async (r) => {
+    // In Ubuntu 26.04 two processes at once can both "make" a folder. Here each one does.
+    const env = r.before("mkdir", `${Bun.which("mkdir")} "$@" 2>/dev/null && exit 0; for last; do :; done; [ -d "$last" ]; exit`);
     r.answer = () => "slow";
-    const first = r.user("s", "question 1");
+    const first = r.user("s", "question 1", { env });
     r.same("the lock file is for the user only", (statSync(await r.locked("s")).mode & 0o777).toString(8), "600");
-    await r.reply("s", (await first).prompt_id, "answer 1");
-    await r.user("s", "question 2");
+    await r.reply("s", (await first).prompt_id, "answer 1", { env });
+    await r.user("s", "question 2", { env });
     await r.idle();
     r.same("no overlap", r.overlaps, 0);
     r.same("once and in order", r.texts("s"), ["question 1", "answer 1", "question 2"]);
@@ -464,9 +466,9 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
   "two hooks that find the lock of a killed one do not both take it": async (r) => {
     await r.turn("s", 0);
     const dead = spawnSync("sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout;
-    mkdirSync(r.lock("s"), { mode: 0o700 }); writeFileSync(join(r.lock("s"), "pid"), dead);
+    writeFileSync(r.lock("s"), dead);
     // The first hook that removes the old lock is slow to do so.
-    const env = r.before("rm", `case "$*" in *.lock/pid*) mkdir "${r.dir}/first" 2>/dev/null && sleep 3 ;; esac`);
+    const env = r.before("rm", `case "$*" in *.lock) mkdir "${r.dir}/first" 2>/dev/null && sleep 3 ;; esac`);
     r.answer = () => "slow";
     const { prompt_id } = await r.user("s", "question 1", { env });
     await r.reply("s", prompt_id, "answer 1", { env });
@@ -489,7 +491,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
   "an old lock whose process id now belongs to another program is replaced": async (r) => {
     await r.turn("s", 0);
     const other = spawn("sleep", ["60"]);
-    mkdirSync(r.lock("s"), { mode: 0o700 }); writeFileSync(join(r.lock("s"), "pid"), `${other.pid}\n`);
+    writeFileSync(r.lock("s"), `${other.pid}\n`);
     const old = Date.now() / 1000 - 600;
     utimesSync(r.lock("s"), old, old);
     await r.turn("s", 1);
@@ -499,7 +501,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
   "an old lock is also replaced when no command can name its process": async (r) => {
     await r.turn("s", 0);
     const other = spawn("sleep", ["60"]);
-    mkdirSync(r.lock("s"), { mode: 0o700 }); writeFileSync(join(r.lock("s"), "pid"), `${other.pid}\n`);
+    writeFileSync(r.lock("s"), `${other.pid}\n`);
     utimesSync(r.lock("s"), Date.now() / 1000 - 600, Date.now() / 1000 - 600);
     await r.user("s", "question 1", { env: r.before("ps", "exit 1") }); await r.idle();
     other.kill();
@@ -508,7 +510,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
   "an old lock without a process id is replaced": async (r) => {
     await r.turn("s", 0);
     const old = Date.now() / 1000 - 600;
-    for (const l of [r.lock("s"), `${r.lock("s")}.take`]) { mkdirSync(l, { mode: 0o700 }); utimesSync(l, old, old); }
+    for (const l of [r.lock("s"), `${r.lock("s")}.take`]) { writeFileSync(l, ""); utimesSync(l, old, old); }
     await r.turn("s", 1);
     r.same("all", r.texts("s"), pair(0, 1));
   },
@@ -516,9 +518,11 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.answer = () => "slow";
     const first = r.user("s", "question 1");
     const pid = await r.locked("s");
+    for (let i = 0; i < 1200 && !r.requests.length; i++) await sleep(25);
     writeFileSync(pid, `${process.pid}\n`);
     await first;
-    await sleep(3_500);
+    for (let i = 0; i < 600 && !r.texts("s").length; i++) await sleep(50);
+    await sleep(2_000);
     r.same("stored", r.texts("s"), ["question 1"]);
     r.same("the lock of the other one stays", existsSync(pid) && readFileSync(pid, "utf8"), `${process.pid}\n`);
     rmSync(r.lock("s"), { recursive: true, force: true });
@@ -666,7 +670,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
   "a hook killed halfway loses nothing, and its lock does not stay": async (r) => {
     r.answer = () => "stall";
     const { prompt_id } = await r.user("s", "question 1");
-    const lock = join(r.state, "unsent", "s", "s", ".lock", "pid");
+    const lock = join(r.state, "unsent", "s", "s", ".lock");
     for (let i = 0; i < 100 && !(existsSync(lock) && readFileSync(lock, "utf8").trim()); i++) await sleep(50);
     process.kill(Number(readFileSync(lock, "utf8")), "SIGKILL");
     r.answer = () => "ok";

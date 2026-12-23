@@ -791,13 +791,21 @@ _brains_health_dir() {   # capability, url
   printf '%s/health/%s/%s' "$(brains_state_dir)" "$(_brains_health_ns_for "$2")" "$1"
 }
 
+# Create a file that only one of several processes at once can create, with its text.
+# Not `mkdir`: the one in Ubuntu 26.04 (uutils) can succeed for two at the same time.
+_brains_make_once() {  # path, text
+  ( umask 077; set -C; printf '%s' "${2:-}" >"$1" ) 2>/dev/null
+}
+# Earlier versions made a folder of the same name.
+_brains_unmake() { rm -f "$1" 2>/dev/null || rmdir "$1" 2>/dev/null; return 0; }
+
 _brains_health_lock() {
   local d i
   d="$1"; i=0
   while [ "$i" -lt 20 ]; do
-    if mkdir "$d/.lock" 2>/dev/null; then return 0; fi
+    if _brains_make_once "$d/.lock"; then return 0; fi
     if find "$d/.lock" -maxdepth 0 -mmin +1 2>/dev/null | grep -q .; then
-      rmdir "$d/.lock" 2>/dev/null
+      _brains_unmake "$d/.lock"
     fi
     i=$((i + 1))
     sleep 0.05
@@ -805,7 +813,7 @@ _brains_health_lock() {
   return 1
 }
 
-_brains_health_unlock() { rmdir "$1/.lock" 2>/dev/null; return 0; }
+_brains_health_unlock() { _brains_unmake "$1/.lock"; }
 
 # Echo a generation for a request that is about to start, or 0 when the lock
 # could not be taken. Skipping an update never blocks a turn.
@@ -878,14 +886,13 @@ brains_health_state() {   # capability, url
 # endpoint, so those are per capability.
 _brains_signal_dir() { printf '%s/health/%s/.signals' "$(brains_state_dir)" "$(_brains_health_ns_for "$1")"; }
 
-_brains_signal_release() { rmdir "$(_brains_signal_dir "$2")/$1" 2>/dev/null; return 0; }
+_brains_signal_release() { _brains_unmake "$(_brains_signal_dir "$2")/$1"; }
 
 brains_health_claim_signal() {   # key, url
   local d
   d=$(_brains_signal_dir "$2")
   mkdir -p "$d" 2>/dev/null || return 1
-  mkdir "$d/$1" 2>/dev/null || return 1
-  return 0
+  _brains_make_once "$d/$1"
 }
 
 # --------------------------------------------------------- the off-state signal

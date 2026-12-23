@@ -106,8 +106,8 @@ _unsent_write() {  # path, id, role, hash, time, sign-in, tries, passed, length,
 }
 
 # ------------------------------------------------------------------- the lock
-# Holds the pid of the background subshell, not $$: that is the hook, which has
-# already exited. A holder that was killed is replaced at once. A live one keeps
+# A file with the pid of the background subshell, not $$: that is the hook, which
+# has already exited. A holder that was killed is replaced at once. A live one keeps
 # the lock however old it is, because a computer that slept makes it look old.
 _unsent_lock() {  # session directory, tries
   local d n
@@ -116,9 +116,8 @@ _unsent_lock() {  # session directory, tries
   _unsent_pid=$(exec sh -c 'echo "$PPID"')
   [ -n "$_unsent_pid" ] || return 1
   while [ "$n" -gt 0 ]; do
-    if ( umask 077; mkdir "$d" ) 2>/dev/null; then
-      # Never over another pid: a hook that slept here can have lost the directory.
-      ( umask 077; set -C; printf '%s\n' "$_unsent_pid" >"$d/pid" ) 2>/dev/null || return 1
+    # Read again: a hook that slept before it wrote its pid can have lost the file.
+    if _brains_make_once "$d" "$_unsent_pid" && [ "$(_unsent_holder "$d")" = "$_unsent_pid" ]; then
       _unsent_locked="$d"
       return 0
     fi
@@ -132,14 +131,14 @@ _unsent_lock() {  # session directory, tries
   return 1
 }
 
+_unsent_holder() { cat "$1" 2>/dev/null; }
 _unsent_old() { [ -n "$(find "$1" -maxdepth 0 -mmin +4 2>/dev/null)" ]; }
 
 # No process holds it: the holder is gone, or it died before it wrote its pid, or
 # the pid now belongs to another program.
-_unsent_abandoned() {  # lock directory
+_unsent_abandoned() {  # lock file
   local pid args
-  pid=""
-  [ -f "$1/pid" ] && read -r pid <"$1/pid" 2>/dev/null
+  pid=$(_unsent_holder "$1")
   [ -z "$pid" ] || kill -0 "$pid" 2>/dev/null || return 0
   _unsent_old "$1" || return 1
   [ -n "$pid" ] || return 0
@@ -151,24 +150,22 @@ _unsent_abandoned() {  # lock directory
 
 # One hook at a time looks again and removes it. Without this, a slow hook that saw
 # the dead holder would remove the lock that a faster one has taken since.
-_unsent_break() {  # lock directory
-  if ! ( umask 077; mkdir "$1.take" ) 2>/dev/null; then
-    _unsent_old "$1.take" && rmdir "$1.take" 2>/dev/null
+_unsent_break() {  # lock file
+  if ! _brains_make_once "$1.take"; then
+    _unsent_old "$1.take" && rm -f "$1.take" 2>/dev/null
     sleep 0.25
     return 0
   fi
-  _unsent_abandoned "$1" && { rm -f "$1/pid" 2>/dev/null; rmdir "$1" 2>/dev/null; }
-  rmdir "$1.take" 2>/dev/null
+  _unsent_abandoned "$1" && rm -f "$1" 2>/dev/null
+  rm -f "$1.take" 2>/dev/null
 }
 
 unsent_unlock() {
-  local d pid
-  d="$_unsent_locked"; pid=""
+  local d
+  d="$_unsent_locked"
   [ -n "$d" ] || return 0
   _unsent_locked=""
-  [ -f "$d/pid" ] && read -r pid <"$d/pid" 2>/dev/null
-  [ "$pid" = "$_unsent_pid" ] || return 0
-  rm -f "$d/pid" 2>/dev/null; rmdir "$d" 2>/dev/null
+  [ "$(_unsent_holder "$d")" != "$_unsent_pid" ] || rm -f "$d" 2>/dev/null
   return 0
 }
 
@@ -522,7 +519,7 @@ unsent_prune() {
     "$(date -u +%FT%TZ)" "$n" "$UNSENT_KEEP_DAYS" >>"$(brains_state_dir)/brains.log" 2>/dev/null
   find "$root/s" -mindepth 1 -maxdepth 1 -type d -mtime +"$UNSENT_KEEP_DAYS" 2>/dev/null | while IFS= read -r f; do
     ! _unsent_next "$f" "" || continue
-    rm -f "$f"/transcript-* "$f"/.transcript.* "$f"/.[0-9]* 2>/dev/null
+    rm -f "$f"/transcript-* "$f"/.transcript.* "$f"/.[0-9]* "$f"/.lock* 2>/dev/null
     rmdir "$f" 2>/dev/null
   done
   # An account stays as long as a record may need it.
