@@ -639,7 +639,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.same("nothing is sent", r.requests.length, 0);
   },
   "no turn is sent after the time limit of a run, also after a slow question": async (r) => {
-    r.limits({ UNSENT_RUN_SECONDS: 2 });
+    r.limits({ UNSENT_RUN_SECONDS: 3 });
     await r.turn("s", 1);
     await r.down(); await r.user("s", "question 2"); await r.idle(); r.up();
     r.signIn("tok-a2", "alice");

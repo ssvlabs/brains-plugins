@@ -169,7 +169,7 @@ ingest_renew() {
   brains_resolve_credential "$BASE" || return 1
   _brains_expired_final=1
   _ingest_renewed=1
-  _unsent_fp=$(unsent_fingerprint)
+  _unsent_fp=$(unsent_fingerprint); _unsent_read_at="$SECONDS"
   return 0
 }
 
