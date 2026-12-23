@@ -429,7 +429,8 @@ _unsent_session() {  # session directory, own record, own text
         # Without turn ids on the server it does: a turn cannot follow a later one (U4).
         [ "$tries" -ge "$need" ] && _unsent_knows_ids || return 1
         [ "$passed" -gt 0 ] || need=$((need * 2))
-        suspects="$suspects$f"$'\n' ;;
+        # The short limit does not show that a turn can never be stored.
+        [ "$limit:$_outcome" = "$UNSENT_SHORT_SECONDS:unreachable" ] || suspects="$suspects$f"$'\n' ;;
       *)
         capture_log "$role" "$_outcome"
         return 1 ;;

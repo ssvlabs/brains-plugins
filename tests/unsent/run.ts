@@ -418,6 +418,17 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     await r.user("s", "question 3"); await r.idle();
     r.same("the later turn", r.texts("s"), [...pair(0), "question 3"]);
   },
+  "a good turn that needs more time than the short limit is not given up": async (r) => {
+    await r.turn("s", 0);
+    await r.down(); await r.turn("s", 1); r.up();
+    for (const f of r.records()) { r.edit(f, 5, "20"); r.edit(f, 6, "9"); }
+    r.limits({ UNSENT_SHORT_SECONDS: 1 });
+    r.answer = (b) => (b.content === "question 1" ? 500 : b.content === "answer 1" ? "slow" : "ok");
+    await r.user("s", "question 2"); await r.idle();
+    r.same("only the first is given up", r.records().length, 1);
+    await r.user("s", "question 3"); await r.idle();
+    r.same("the good turn is stored", r.texts("s").includes("answer 1"), true);
+  },
   "a turn that gets 403 is given up when the sign-in itself is good": async (r) => {
     await r.down(); await r.turn("closed", 0); r.up();
     r.answer = (b) => (b.content === "question 1" ? 403 : "ok");
