@@ -52,6 +52,7 @@ class Rig {
   problems: string[] = [];
   hooks = HOOKS;
   private server?: ReturnType<typeof Bun.serve>;
+  private closed?: ReturnType<typeof Bun.listen>;
   port = 0;
   private prompts = 0;
 
@@ -64,10 +65,16 @@ class Rig {
     this.signIn("tok-a1", "alice");
   }
   up() {
+    this.closed?.stop(true); this.closed = undefined;
     this.server = Bun.serve({ port: this.port, hostname: "127.0.0.1", idleTimeout: 60, fetch: (r) => this.handle(r) });
     this.port = this.server.port!;
   }
-  async down() { await this.server?.stop(true); this.server = undefined; }
+  // Offline: each connection is closed at once. The port stays in use, because another
+  // case could take a free one.
+  async down() {
+    await this.server?.stop(true); this.server = undefined;
+    this.closed ??= Bun.listen({ port: this.port, hostname: "127.0.0.1", socket: { open(s) { s.terminate(); }, data() {} } });
+  }
   signIn(token: string, account?: string) {
     if (account) this.accounts[token] = account;
     writeFileSync(this.store, JSON.stringify(token === "" ? { mcpOAuth: {} } : {
