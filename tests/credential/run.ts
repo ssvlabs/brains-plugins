@@ -525,9 +525,13 @@ section("health — per capability, ordered by logical generation");
 }
 {
   const r = sh(
-    `top="$BRAINS_STATE_DIR"\nfor n in $(seq 1 60); do for i in 1 2 3 4 5 6 7 8 9 10; do ( mkdir -p "$top/$n/a/b/c" || echo "failed: exit $?, there: $(ls -d "$top/$n/a/b/c" 2>&1)" ) & done; wait; done 2>&1; mkdir --version | head -1`,
+    `cd "$BRAINS_STATE_DIR"\n` +
+      `for n in $(seq 1 100); do for i in 1 2 3 4 5 6 7 8 9 10; do ( mkdir "m$n" 2>/dev/null && echo x >>"m$n.won" ) & done; wait; [ "$(wc -l <"m$n.won")" -eq 1 ] || echo "mkdir: $(wc -l <"m$n.won") winners"; done\n` +
+      `for n in $(seq 1 100); do for i in 1 2 3 4 5 6 7 8 9 10; do ( ( set -C; : >"f$n" ) 2>/dev/null && echo x >>"f$n.won" ) & done; wait; [ "$(wc -l <"f$n.won")" -eq 1 ] || echo "noclobber: $(wc -l <"f$n.won") winners"; done\n` +
+      `( for k in $(seq 1 1500); do mkdir l; rmdir l; done ) & for k in $(seq 1 600); do o=$(find l -maxdepth 0 -mmin +1 2>/dev/null); [ -z "$o" ] || echo "find: a new folder is old"; done; wait\n` +
+      `mkdir --version | head -1; find --version | head -1`,
   );
-  check("mkdir -p at the same time", !r.stdout.includes("failed"), r.stdout.slice(0, 1500));
+  check("DIAG", false, r.stdout.slice(0, 3000));
 }
 {
   // The read-scoped token: GET /inbox needs `read`, POST /ingest needs `write`, so this shape
