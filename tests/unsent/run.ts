@@ -45,7 +45,7 @@ class Rig {
   knowsIds = true;
   answer: (body: any) => Answer = () => "ok";
   probes = 0;
-  probe: (n: number) => "ok" | "slow" | number = () => "ok";
+  probe: (n: number) => "ok" | "slow" | "portal" | number = () => "ok";
   forbidden = new Set<string>();            // tokens that may not write
   private open: Record<string, number> = {};
   overlaps = 0;                             // turns of one session that were in progress together
@@ -88,6 +88,7 @@ class Rig {
     if (body.probe === true) {
       const answer = this.probe(++this.probes);
       if (typeof answer === "number") return Response.json({ error: "no" }, { status: answer });
+      if (answer === "portal") return new Response("<html>Sign in to this network</html>");
       if (answer === "slow") await sleep(3_000);
     }
     if (this.knowsIds && body.probe === true) return Response.json({ ok: true, account: this.key(account) });
@@ -650,6 +651,17 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.same("no request after the limit", r.requests.length, before);
     r.check("the question was asked", r.probes === from + 2, r.probes - from);
     r.probe = () => "ok"; r.hooks = HOOKS;
+    await r.user("s", "question 4"); await r.idle();
+    r.same("all arrive", r.texts("s"), [...pair(1), "question 2", "question 3", "question 4"]);
+  },
+  "a question that a network page answers is not logged as a stored turn": async (r) => {
+    await r.turn("s", 1);
+    await r.down(); await r.user("s", "question 2"); await r.idle(); r.up();
+    r.signIn("tok-a2", "alice");
+    r.probe = () => "portal";
+    await r.user("s", "question 3"); await r.idle();
+    r.check("the log says so", /capture user: unconfirmed/.test(r.log()), r.log());
+    r.probe = () => "ok";
     await r.user("s", "question 4"); await r.idle();
     r.same("all arrive", r.texts("s"), [...pair(1), "question 2", "question 3", "question 4"]);
   },

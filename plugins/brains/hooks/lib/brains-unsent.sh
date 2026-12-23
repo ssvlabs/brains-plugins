@@ -196,7 +196,11 @@ _unsent_ask() {  # seconds
   local f
   [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 2
   ingest_once '{"probe":true}' "${1:-20}"
-  [ "$_outcome" = "ok" ] && _unsent_learn_account && return 0
+  if [ "$_outcome" = "ok" ]; then
+    _unsent_learn_account && return 0
+    # For example the sign-in page of a network.
+    _outcome="unconfirmed"
+  fi
   [ "${BRAINS_HTTP_CODE:-}" = "400" ] || return 2
   _unsent_no_accounts=1
   f="$(unsent_dir)/acct/$_unsent_fp"
@@ -296,17 +300,19 @@ _unsent_any() {  # session directory
   return 1
 }
 
-# The next record of a run: the first one that it has not handled. But right after a
+# The next record of a run: the first one after the last one handled. But right after a
 # turn failed that has failed often, the one with the fewest tries, because only a turn
 # that is stored shows that the server works. The first tries count the same, so that
 # a turn with one failure still goes before the turns after it.
-_unsent_next() {  # session directory, names handled, "fewest" or nothing; sets _unsent_file
+# These are taken out of order, so their names are kept too.
+_unsent_next() {  # session directory, last name, names out of order, "fewest" or nothing; sets _unsent_file
   local f id role sha ts fp tries rest least
   _unsent_file=""; least=""
   for f in "$1"/[0-9]*; do
     [ -f "$f" ] || continue
-    case "$2" in *"/${f##*/}/"*) continue ;; esac
-    if [ -z "$3" ]; then _unsent_file="$f"; return 0; fi
+    [ -n "$2" ] && ! [[ "${f##*/}" > "$2" ]] && continue
+    case "$3" in *"/${f##*/}/"*) continue ;; esac
+    if [ -z "$4" ]; then _unsent_file="$f"; return 0; fi
     tries=""
     IFS=$'\t' read -r id role sha ts fp tries rest <"$f" 2>/dev/null
     case "$tries" in ''|*[!0-9]*) tries=0 ;; esac
@@ -319,11 +325,12 @@ _unsent_next() {  # session directory, names handled, "fewest" or nothing; sets 
 # Returns 1 when the run has to stop: out of time, or the server is not taking
 # turns now.
 _unsent_session() {  # session directory, own record, own text
-  local dir own content handled prev f id role sha ts fp tries passed len refused payload failed failures stored
-  dir="$1"; own="$2"; content="$3"; handled="/"; failed=""; failures=0; stored=0
-  while _unsent_next "$dir" "$handled" "${failed:+fewest}"; do
+  local dir own content last ahead prev f id role sha ts fp tries passed len refused payload failed failures stored
+  dir="$1"; own="$2"; content="$3"; last=""; ahead="/"; failed=""; failures=0; stored=0
+  while _unsent_next "$dir" "$last" "$ahead" "${failed:+fewest}"; do
     [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
-    f="$_unsent_file"; prev="$handled"; handled="$handled${f##*/}/"
+    f="$_unsent_file"; prev="$last"
+    if [ -n "$failed" ]; then ahead="$ahead${f##*/}/"; else last="${f##*/}"; fi
     id=""; role=""; sha=""; ts=""; fp=""; tries=""; passed=""; len=""; refused=""
     IFS=$'\t' read -r id role sha ts fp tries passed len refused <"$f" 2>/dev/null
     case "$passed" in ''|*[!0-9]*) passed=0 ;; esac
@@ -339,7 +346,7 @@ _unsent_session() {  # session directory, own record, own text
         continue ;;
       *)
         [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
-        if [ "$_outcome" = "expired" ] && ingest_renew; then handled="$prev"; continue; fi
+        if [ "$_outcome" = "expired" ] && ingest_renew; then last="$prev"; ahead="${ahead%"${f##*/}/"}"; continue; fi
         capture_log "$role" "$_outcome"
         return 1 ;;
     esac
@@ -374,7 +381,7 @@ _unsent_session() {  # session directory, own record, own text
     [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
     ingest_once "$payload"
     if [ "$_outcome" = "expired" ]; then
-      if ingest_renew; then handled="$prev"; continue; fi
+      if ingest_renew; then last="$prev"; ahead="${ahead%"${f##*/}/"}"; continue; fi
       capture_log "$role" expired
       return 1
     fi

@@ -560,6 +560,19 @@ section("health — per capability, ordered by logical generation");
   check("a slow writer does not remove a health lock that another one has taken", r.stdout === "slow\n", r.stdout + r.stderr);
 }
 {
+  // The writer that may remove the old lock sleeps so long that another one replaces it.
+  const top = freshState(), bin = join(top, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "find"), `#!/bin/sh\nout=$(${Bun.which("find")} "$@")\ncase "$1" in *.lock) [ -e "$1.take" ] && mkdir "${top}/first" 2>/dev/null && while [ ! -e "${top}/go" ]; do sleep 0.05; done ;; esac\n[ -z "$out" ] || echo "$out"\n`, { mode: 0o755 });
+  const r = sh(
+    `U="${ORIGIN}/inbox/claude"; d=$(_brains_health_dir inbox "$U"); mkdir -p "$d"; : >"$d/.lock"; touch -t 202001010000 "$d/.lock"\n` +
+      `( _brains_health_break "$d/.lock" ) & while [ ! -d "${top}/first" ]; do sleep 0.05; done\n` +
+      `touch -t 202001010000 "$d/.lock.take"; _brains_health_lock "$d" && echo taken; : >"${top}/go"; wait; ls -A "$d"`,
+    { env: { PATH: `${bin}:${process.env.PATH}` } },
+  );
+  check("a writer that slept does not remove a health lock that another one has taken", r.stdout === "taken\n.lock\n", r.stdout + r.stderr);
+}
+{
   // The read-scoped token: GET /inbox needs `read`, POST /ingest needs `write`, so this shape
   // returns 200 and 403 on every single turn. A shared health record would let the inbox's success
   // clear capture's failure, which is precisely the silence this whole change exists to remove.

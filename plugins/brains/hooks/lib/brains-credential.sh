@@ -802,11 +802,14 @@ _brains_unmake() { rm -f "$1" 2>/dev/null || rmdir "$1" 2>/dev/null; return 0; }
 _brains_health_old() { [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }
 
 # Remove a lock whose holder died. One writer at a time looks again and does it, or a
-# slow one would remove the lock that another one has taken since.
+# slow one would remove the lock that another one has taken since. The file says who,
+# because a writer that sleeps here can lose that right.
 _brains_health_break() {  # lock
-  if _brains_make_once "$1.take"; then
-    ! _brains_health_old "$1" || _brains_unmake "$1"
-    _brains_unmake "$1.take"
+  local me
+  me=$(exec sh -c 'echo "$PPID"')
+  if _brains_make_once "$1.take" "$me"; then
+    _brains_health_old "$1" && [ "$(cat "$1.take" 2>/dev/null)" = "$me" ] && _brains_unmake "$1"
+    [ "$(cat "$1.take" 2>/dev/null)" != "$me" ] || _brains_unmake "$1.take"
   elif _brains_health_old "$1.take"; then
     _brains_unmake "$1.take"
   fi
