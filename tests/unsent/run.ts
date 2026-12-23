@@ -843,6 +843,15 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.same("bob", r.texts("s", "bob"), []);
     r.same("alice", r.texts("s"), [...pair(1), "for alice"]);
   },
+  "a client without prompt ids keeps its turns when its sign-in is renewed": async (r) => {
+    await r.user("s", "one", { noId: true }); await r.idle();
+    r.expired.add("tok-a1");
+    await r.user("s", "two", { noId: true });
+    await r.refused(); r.signIn("tok-a2", "alice");
+    for (let i = 0; i < 400 && r.texts("s").length < 2 && !r.log().includes("not sent"); i++) await sleep(25);
+    await r.idle();
+    r.same("both", r.texts("s"), ["one", "two"]);
+  },
   "turns made while signed out are never sent": async (r) => {
     await r.turn("s", 1);
     r.signIn("");

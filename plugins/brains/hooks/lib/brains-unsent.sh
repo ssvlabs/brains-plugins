@@ -69,7 +69,7 @@ _unsent_signed_in() {
   if [ "$now" != "$_unsent_fp" ]; then
     # Renewed or replaced: ask now whose the old one was, or nothing ever says it.
     [ -z "$now" ] || _unsent_meet_account
-    log "capture: stopped, the sign-in changed or could not be read; the turns are kept"
+    log "capture: stopped, the sign-in changed or could not be read"
     _unsent_stop_at=0   # for all sessions
     return 1
   fi

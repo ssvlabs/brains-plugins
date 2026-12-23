@@ -177,9 +177,13 @@ ingest_renew() {
 ingest_send() {  # role, payload
   local old
   old=$(unsent_fingerprint)
+  _unsent_fp="$old"
+  _unsent_stop_at=$((SECONDS + UNSENT_RUN_SECONDS))
   ingest_once "$2"
   if [ "$_outcome" != "expired" ]; then
     capture_log "$1" "$_outcome"
+    # For the turn that finds this sign-in expired.
+    [ "$_outcome" != "ok" ] || _unsent_meet_account
     return 0
   fi
   ingest_renew || { capture_log "$1" expired; return 0; }
@@ -189,6 +193,7 @@ ingest_send() {  # role, payload
     log "capture $1: not sent, the account of its sign-in is not known to be this one"
     return 0
   fi
+  _unsent_signed_in || return 0
   ingest_once "$2"
   if [ "$_outcome" = "ok" ]; then
     log "capture $1: ok after renewal status=${BRAINS_HTTP_CODE:-none} source=$BRAINS_CRED_SOURCE"
