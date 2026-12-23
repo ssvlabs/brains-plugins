@@ -44,6 +44,14 @@ while the hooks you trusted before keep running. `codex exec` runs only hooks
 you have trusted. To check what has been captured, ask brains which chats it
 has, or run `list_pages type=chat_session`.
 
+A turn whose request failed is sent again later. Two hooks record each turn
+(its ids, time, length and hash, no text), and at most once in ten minutes a
+hook starts `codex app-server` in the background, which sends the kept turns
+with Codex's own sign-in. It starts no model and none of your other MCP servers.
+brains stores each turn once. A kept turn is given up after a week, after you
+sign in to brains again, or when a capture hook is off. Subagent threads and
+sessions that Codex does not save are sent only once.
+
 Capture uses the brains sign-in the same way the tools do, wherever Codex keeps
 it. The inbox reads that sign-in only from Codex's credentials file
 (`.credentials.json` under `CODEX_HOME`, `~/.codex` by default). Codex keeps MCP

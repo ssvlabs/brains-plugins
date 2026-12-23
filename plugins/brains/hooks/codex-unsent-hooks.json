@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x \"${PLUGIN_ROOT}/hooks/brains-codex-unsent.sh\" ] || exit 0; BRAINS_STATE_DIR=\"${PLUGIN_DATA}\" \"${PLUGIN_ROOT}\"/hooks/brains-codex-unsent.sh",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x \"${PLUGIN_ROOT}/hooks/brains-codex-unsent.sh\" ] || exit 0; BRAINS_STATE_DIR=\"${PLUGIN_DATA}\" \"${PLUGIN_ROOT}\"/hooks/brains-codex-unsent.sh",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

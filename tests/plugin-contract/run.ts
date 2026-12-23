@@ -374,6 +374,14 @@ const CODEX_INSTALL_REGION = [
   "you have trusted. To check what has been captured, ask brains which chats it",
   "has, or run `list_pages type=chat_session`.",
   "",
+  "A turn whose request failed is sent again later. Two hooks record each turn",
+  "(its ids, time, length and hash, no text), and at most once in ten minutes a",
+  "hook starts `codex app-server` in the background, which sends the kept turns",
+  "with Codex's own sign-in. It starts no model and none of your other MCP servers.",
+  "brains stores each turn once. A kept turn is given up after a week, after you",
+  "sign in to brains again, or when a capture hook is off. Subagent threads and",
+  "sessions that Codex does not save are sent only once.",
+  "",
   // Capture rides the MCP connection, keychain included; only the inbox script
   // reads Codex's credentials file, so only the inbox depends on the store.
   "Capture uses the brains sign-in the same way the tools do, wherever Codex keeps",
@@ -852,8 +860,8 @@ assert(
 assert(codexManifest.skills === "./skills/", "Codex must use the shared skills directory");
 assert(codexManifest.mcpServers === "./.mcp.json", "Codex must load its MCP declaration");
 assert(
-  JSON.stringify(codexManifest.hooks) === JSON.stringify(["./hooks/hooks.json", "./hooks/codex-capture-hooks.json"]),
-  "Codex must list both hook files — a hooks list replaces the default hooks/hooks.json discovery",
+  JSON.stringify(codexManifest.hooks) === JSON.stringify(["./hooks/hooks.json", "./hooks/codex-capture-hooks.json", "./hooks/codex-unsent-hooks.json"]),
+  "Codex must list its three hook files — a hooks list replaces the default hooks/hooks.json discovery",
 );
 
 // Capture AND the inbox are hook-driven and credential-gated: brains-turn.sh and
@@ -952,7 +960,7 @@ const CODEX_MANIFEST = {
   keywords: ["memory", "productivity", "gmail", "calendar", "drive", "automation"],
   skills: "./skills/",
   mcpServers: "./.mcp.json",
-  hooks: ["./hooks/hooks.json", "./hooks/codex-capture-hooks.json"],
+  hooks: ["./hooks/hooks.json", "./hooks/codex-capture-hooks.json", "./hooks/codex-unsent-hooks.json"],
   interface: {
     displayName: CODEX_DISPLAY_NAME,
     shortDescription: CODEX_SHORT_DESCRIPTION,
@@ -1202,6 +1210,28 @@ for (const [event, input] of Object.entries(CODEX_CAPTURE_INPUTS)) {
     typeof handler.statusMessage === "string" && handler.statusMessage.trim() !== "",
     `Codex capture ${event} must show a status message while it waits`,
   );
+}
+
+// The hooks that keep a failed turn are command hooks in a file of their own, so a user can refuse
+// them and keep capture. The capture hooks above stay as they are: Codex asks for a new review of
+// a hook whose declaration changes.
+const CODEX_UNSENT_HANDLER = {
+  type: "command",
+  command:
+    '[ -x "${PLUGIN_ROOT}/hooks/brains-codex-unsent.sh" ] || exit 0; ' +
+    'BRAINS_STATE_DIR="${PLUGIN_DATA}" "${PLUGIN_ROOT}"/hooks/brains-codex-unsent.sh',
+  timeout: 60,
+};
+const codexUnsentSource = readFileSync(join(PLUGIN, "hooks", "codex-unsent-hooks.json"), "utf8");
+assert(
+  canonicalJson(JSON.parse(codexUnsentSource)) === canonicalJson({
+    hooks: { UserPromptSubmit: [{ hooks: [CODEX_UNSENT_HANDLER] }], Stop: [{ hooks: [CODEX_UNSENT_HANDLER] }] },
+  }),
+  "the Codex unsent hooks file must be exactly one brains-codex-unsent.sh call on UserPromptSubmit and Stop",
+);
+for (const event of ["UserPromptSubmit", "Stop"]) {
+  const declarations = (codexUnsentSource.match(new RegExp(`"${event}"\\s*:`, "g")) ?? []).length;
+  assert(declarations === 1, `Codex unsent hooks source must declare "${event}" exactly once (found ${declarations})`);
 }
 
 // Claude Code owns the MCP credential via its own OAuth login, exactly as Codex does. `headers`

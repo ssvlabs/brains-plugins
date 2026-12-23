@@ -31,12 +31,14 @@ Bun 1.3.8 (the CI version), Node 22 and jq. The hooks parse with jq; without it 
     bun run tests/tool-error/run.ts
     bun run tests/credential/run.ts
     bun run tests/unsent/run.ts
+    bun run tests/codex-unsent/run.ts
     bash scripts/generated-artifact-guard.sh origin/main
 
 - The guard compares committed history, so it refuses uncommitted changes to tracked files.
 - The contract test also runs `claude plugin validate --strict` and a Codex install check. Locally each is skipped with a note when that CLI is not on PATH; in CI the Claude check cannot be skipped.
 - `tests/plugin-contract/run.ts` pins README.md, core.md and parts of the hooks and skills verbatim, and both plugin manifests and both `marketplace.json` files whole. Only `version` is read from the files rather than pinned. Changing pinned text or adding any field means updating the pin in the same PR. The marketplace files sit outside `plugins/brains/`, so the guard never sees them and this test is their only gate. Read the comment above a pin first; it records why the text is held.
 - `tests/inbox-v2/live-claude.ts` and the two `demo-*.ts` scripts beside it drive a real, signed-in `claude -p`. They spend tokens, are non-deterministic and are not in CI; run them by hand.
+- `tests/codex-unsent/real-codex.ts` drives the real Codex CLI with a fake model and a fake server, in its own `CODEX_HOME`. It is not in CI; run it by hand when you change the Codex hooks or when a new Codex version comes out.
 - Before asking for review on a hook change, run `scripts/mutation-coverage.sh origin/main`. It is slow and not in CI.
 
 ## Public repo

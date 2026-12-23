@@ -12,7 +12,7 @@
   "keywords": ["memory", "productivity", "gmail", "calendar", "drive", "automation"],
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
-  "hooks": ["./hooks/hooks.json", "./hooks/codex-capture-hooks.json"],
+  "hooks": ["./hooks/hooks.json", "./hooks/codex-capture-hooks.json", "./hooks/codex-unsent-hooks.json"],
   "interface": {
     "displayName": "Brains",
     "shortDescription": "Your personal memory layer",

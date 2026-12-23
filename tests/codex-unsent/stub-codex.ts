@@ -1,0 +1,44 @@
+// Stands in for the `codex` program. Compiled to a file with that name, because the hook looks
+// for its Codex process in the process tree.
+//   codex <any arguments>   runs the hook $STUB_HOOK with this process's stdin, as Codex does
+//   codex app-server        speaks the part of the app-server protocol that the hook uses
+import { appendFileSync, readFileSync } from "node:fs";
+
+const state = () => JSON.parse(readFileSync(process.env.STUB_STATE!, "utf8"));
+const note = (line: string) => appendFileSync(`${process.env.STUB_STATE}.log`, `${line}\n`);
+
+if (process.argv[2] !== "app-server") {
+  // Codex gives a hook its own process group and stops that group when the hook ends.
+  const hook = Bun.spawn(["perl", "-e", "setpgrp; exec @ARGV", process.env.STUB_BASH ?? "bash", process.env.STUB_HOOK!], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+  const code = await hook.exited;
+  try { process.kill(-hook.pid, "SIGKILL"); } catch {}
+  process.exit(code);
+}
+
+note(`start ${process.pid} ${process.cwd()}`);
+let rest = "";
+const say = (o: unknown) => process.stdout.write(`${JSON.stringify(o)}\n`);
+for await (const chunk of Bun.stdin.stream()) {
+  rest += Buffer.from(chunk).toString("latin1");
+  for (let n; (n = rest.indexOf("\n")) >= 0; ) {
+    const m = JSON.parse(Buffer.from(rest.slice(0, n), "latin1").toString());
+    rest = rest.slice(n + 1);
+    if (m.id === undefined) continue;
+    const s = state();
+    note(`${m.method} ${m.method === "thread/start" ? JSON.stringify(m.params) : ""}`);
+    if (s.hang === m.method) { await Bun.sleep(600_000); }
+    say({ method: "note", params: { id: m.id, text: `"id":${m.id},` } });   // a notification that looks like an answer
+    if (m.method === "hooks/list") {
+      const hook = (event: string) => ({ key: `brains@brains:hooks/codex-capture-hooks.json:${event}:0:0`, enabled: s.enabled ?? true, trustStatus: s.trust ?? "trusted" });
+      say({ id: m.id, result: { data: [{ hooks: [hook("user_prompt_submit"), hook("stop")] }] } });
+    } else if (m.method === "thread/start") say({ id: m.id, result: { thread: { id: "thread-1" } } });
+    else if (m.method === "mcpServer/tool/call") {
+      const p = m.params;
+      if (p.server !== "brains" || p.tool !== "ingest_chat_turn" || p.threadId !== "thread-1") throw new Error("wrong call");
+      const r = await fetch(`${s.url}/call`, { method: "POST", body: JSON.stringify({ signIn: s.signIn, args: p.arguments }) }).catch(() => undefined);
+      if (!r?.ok) say({ id: m.id, error: { code: -32603, message: "failed to get client" } });
+      else say({ id: m.id, result: await r.json() });
+    } else say({ id: m.id, result: {} });
+  }
+}
+note("end");
