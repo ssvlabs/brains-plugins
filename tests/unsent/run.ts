@@ -140,6 +140,11 @@ class Rig {
     writeFileSync(file, source);
     this.hooks = join(this.dir, "brains", "hooks");
   }
+  // The secret filter of this case. The cases run at the same time, so none may change the shared copy.
+  filter() {
+    if (this.hooks === HOOKS) throw new Error("call limits() before you change the filter");
+    return join(this.hooks, "lib", "brains-secrets.jq");
+  }
   // A command that runs before the real one, from a folder that comes first in PATH.
   before(command: string, script: string) {
     const bin = join(this.dir, "bin"), real = Bun.which(command)!;
@@ -941,7 +946,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
   },
   "a turn keeps its id when the filter changes between two tries": async (r) => {
     r.limits({});
-    const file = join(r.hooks, "lib", "brains-secrets.jq");
+    const file = r.filter();
     r.answer = () => "store-then-stall";
     await r.user("s", "password: FAKEfake0"); await r.idle();
     r.answer = () => "ok";
@@ -952,11 +957,11 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.same("stored once", r.texts("s"), ["password: [secret removed: password]", ...pair(2)]);
   },
   "a turn without a secret keeps its id when a later filter finds one": async (r) => {
-    const file = join(r.hooks, "lib", "brains-secrets.jq");
+    r.limits({});
+    const file = r.filter();
     const full = readFileSync(file, "utf8");
     writeFileSync(file, "def remove_secrets: .;\n");
     r.answer = () => "store-then-stall";
-    r.limits({});
     await r.user("s", "password: FAKEfake0"); await r.idle();
     r.answer = () => "ok";
     writeFileSync(file, full);
@@ -978,7 +983,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
   },
   "a filter that fails sends nothing, and the turns go out when it works again": async (r) => {
     r.limits({});
-    const module = join(r.hooks, "lib", "brains-secrets.jq"), good = readFileSync(module);
+    const module = r.filter(), good = readFileSync(module);
     await r.down();
     await r.turn("s", 1);
     r.up();
