@@ -94,11 +94,11 @@ _mode="turn"
 log() { mkdir -p "$STATE_DIR" 2>/dev/null; printf '[%s] [%s] %s\n' "$(date -u +%FT%TZ)" "$_mode" "$*" >> "$LOG" 2>/dev/null; }
 
 # A busy machine can pass the time limit of the read, which says nothing about
-# the sign-in, so a file whose read failed is read once more. Never the keychain:
+# the sign-in, so a file is read once more when its read failed or the time ran out. Never the keychain:
 # each read of it can show the user a prompt.
 _resolved=1
 brains_resolve_credential "$BASE" || _resolved=0
-if [ "$_resolved" = "0" ] && [ "$BRAINS_CRED_UNREAD" = "1" ] &&
+if [ "$_resolved" = "0" ] && [ "$BRAINS_CRED_UNREAD$BRAINS_CRED_TRUNCATED" != "00" ] &&
    { [ -n "${BRAINS_CLAUDE_CREDENTIALS_FILE:-}" ] || ! command -v security >/dev/null 2>&1; }; then
   brains_resolve_credential "$BASE" && _resolved=1
 fi

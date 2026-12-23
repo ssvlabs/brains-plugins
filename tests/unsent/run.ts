@@ -118,13 +118,16 @@ class Rig {
   }
   key(account: string) { return Buffer.from(account.padEnd(16, "0")).toString("hex").slice(0, 32); }
 
-  // The hooks of this case, with a shorter limit for one run.
-  runSeconds(n: number) {
+  // The hooks of this case, with other values for the named limits.
+  limits(values: Record<string, number>) {
     const file = join(this.dir, "brains", "hooks", "lib", "brains-unsent.sh");
     cpSync(join(HOOKS, ".."), join(this.dir, "brains"), { recursive: true });
-    const source = readFileSync(file, "utf8");
-    if (source.split("UNSENT_RUN_SECONDS=45").length !== 2) throw new Error("the run limit moved; update this suite");
-    writeFileSync(file, source.replace("UNSENT_RUN_SECONDS=45", `UNSENT_RUN_SECONDS=${n}`));
+    let source = readFileSync(file, "utf8");
+    for (const [name, n] of Object.entries(values)) {
+      if (source.match(new RegExp(`^${name}=[0-9]+`, "gm"))?.length !== 1) throw new Error(`${name} moved; update this suite`);
+      source = source.replace(new RegExp(`^${name}=[0-9]+`, "m"), `${name}=${n}`);
+    }
+    writeFileSync(file, source);
     this.hooks = join(this.dir, "brains", "hooks");
   }
   // A command that runs before the real one, from a folder that comes first in PATH.
@@ -137,8 +140,15 @@ class Rig {
   lock(session: string) { return join(this.state, "unsent", "s", session, ".lock"); }
   async locked(session: string) {
     const pid = join(this.lock(session), "pid");
-    for (let i = 0; i < 200; i++) { if (existsSync(pid) && readFileSync(pid, "utf8").trim()) return pid; await sleep(25); }
+    for (let i = 0; i < 1200; i++) { if (existsSync(pid) && readFileSync(pid, "utf8").trim()) return pid; await sleep(25); }
     throw new Error("no hook took the lock");
+  }
+  // Writes a field of a record, and its time in seconds before now.
+  edit(file: string, field: number, value: string, age = 0) {
+    const v = readFileSync(file, "utf8").trimEnd().split("\t");
+    v[field] = value;
+    writeFileSync(file, v.join("\t") + "\n");
+    utimesSync(file, Date.now() / 1000 - age, Date.now() / 1000 - age);
   }
   sent(content: string) { return this.requests.filter((q) => q.body.content === content).length; }
 
@@ -352,6 +362,13 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     const left = spawnSync("grep", ["-rl", "Authorization", r.dir], { encoding: "utf8" }).stdout;
     r.same("no request file with the token stays", left, "");
   },
+  "a sign-in that takes too long to find once does not lose the turn": async (r) => {
+    const once = join(r.dir, "once");
+    const env = r.before("jq", `case "$*" in *mcpOAuth*to_entries*) mkdir "${once}" 2>/dev/null && sleep 4 ;; esac`);
+    await r.user("s", "question 1", { env }); await r.idle();
+    r.check("the search was slow", existsSync(once));
+    r.same("stored", r.texts("s"), ["question 1"]);
+  },
   "a keychain that is slow is read only once, and the log says that the turn was not sent": async (r) => {
     const bin = join(r.dir, "bin"), reads = join(r.dir, "reads");
     mkdirSync(bin);
@@ -391,6 +408,15 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     for (const n of all) await r.turn("s", n);
     r.same("all others", r.texts("s"), pair(...all).slice(2));
     r.same("no record is left", r.records().length, 0);
+  },
+  "four turns next to each other that always time out do not hold back the others": async (r) => {
+    await r.turn("s", 0);
+    await r.down(); await r.turn("s", 1); await r.turn("s", 2); r.up();
+    for (const f of r.records()) r.edit(f, 5, "500");
+    r.limits({ UNSENT_RUN_SECONDS: 15, UNSENT_SHORT_SECONDS: 1 });
+    r.answer = (b) => (/^(question|answer) [12]$/.test(b.content) ? "stall" : "ok");
+    await r.user("s", "question 3"); await r.idle();
+    r.same("the later turn", r.texts("s"), [...pair(0), "question 3"]);
   },
   "a turn that gets 403 is given up when the sign-in itself is good": async (r) => {
     await r.down(); await r.turn("closed", 0); r.up();
@@ -470,6 +496,15 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     other.kill();
     r.same("all", r.texts("s"), pair(0, 1));
   },
+  "an old lock is also replaced when no command can name its process": async (r) => {
+    await r.turn("s", 0);
+    const other = spawn("sleep", ["60"]);
+    mkdirSync(r.lock("s"), { mode: 0o700 }); writeFileSync(join(r.lock("s"), "pid"), `${other.pid}\n`);
+    utimesSync(r.lock("s"), Date.now() / 1000 - 600, Date.now() / 1000 - 600);
+    await r.user("s", "question 1", { env: r.before("ps", "exit 1") }); await r.idle();
+    other.kill();
+    r.same("all", r.texts("s"), [...pair(0), "question 1"]);
+  },
   "an old lock without a process id is replaced": async (r) => {
     await r.turn("s", 0);
     const old = Date.now() / 1000 - 600;
@@ -499,6 +534,26 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.answer = () => "ok";
     await r.turn("s", 11);
     r.same("sent later", r.texts("closed"), ["question 1"]);
+  },
+  "a closed session also waits when its first turn is of another account": async (r) => {
+    await r.down(); await r.user("closed", "question 1"); await r.idle(); await r.user("closed", "question 2"); await r.idle(); r.up();
+    const [first, second] = r.records().sort();
+    r.edit(first, 4, "0123456789abcdef"); r.edit(second, 5, "9");
+    r.answer = (b) => (b.session_id === "closed" ? 500 : "ok");
+    for (const n of [1, 2]) await r.turn("s", n);
+    r.same("no request", r.requests.filter((q) => q.body.session_id === "closed").length, 0);
+  },
+  "a run that is out of time leaves the other closed sessions for the next": async (r) => {
+    await r.turn("s", 0);
+    await r.down();
+    for (const s of ["c1", "c2", "c3"]) { await r.user(s, `question ${s}`); await r.idle(); }
+    r.up();
+    const times = () => ["c1", "c2", "c3"].map((s) => statSync(join(r.state, "unsent", "s", s)).mtimeMs);
+    const before = times();
+    r.limits({ UNSENT_RUN_SECONDS: 1 });   // the hook's own turn uses all of it
+    r.answer = () => "slow";
+    await r.user("s", "question 1"); await r.idle();
+    r.same("their place in the line", times(), before);
   },
   "closed sessions that time out do not hold back the one after them": async (r) => {
     await r.down();
@@ -547,7 +602,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.same("nothing is sent", r.requests.length, 0);
   },
   "no turn is sent after the time limit of a run, also after a slow question": async (r) => {
-    r.runSeconds(2);
+    r.limits({ UNSENT_RUN_SECONDS: 2 });
     await r.turn("s", 1);
     await r.down(); await r.user("s", "question 2"); await r.idle(); r.up();
     r.signIn("tok-a2", "alice");
@@ -572,6 +627,19 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     renameSync(away, r.transcript("s"));
     await r.turn("other", 3);
     r.same("sent later", r.texts("s"), pair(1));
+  },
+  "a turn whose transcript cannot be read is also kept when the server cannot be asked": async (r) => {
+    await r.down(); await r.turn("s", 1);
+    for (const f of r.records()) utimesSync(f, Date.now() / 1000 - 120, Date.now() / 1000 - 120);
+    const away = `${r.transcript("s")}.away`;
+    renameSync(r.transcript("s"), away);
+    await r.hook({ session_id: "s", transcript_path: r.transcript("s"), prompt_id: "55555555-0000-4000-8000-000000000000", prompt: "question 2" });
+    await r.idle();
+    r.same("all records stay", r.records().length, 3);
+    renameSync(away, r.transcript("s")); r.up();
+    r.row("s", { type: "user", promptId: "55555555-0000-4000-8000-000000000000", message: { role: "user", content: "question 2" } });
+    await r.turn("s", 3);
+    r.same("all", r.texts("s"), [...pair(1), "question 2", ...pair(3)]);
   },
   "the current server gets no turn after one whose transcript is gone": async (r) => {
     r.knowsIds = false;
@@ -729,7 +797,7 @@ const filter = process.argv[2] ?? "";
 const picked = Object.entries(cases).filter(([n]) => n.includes(filter));
 let failed = 0, next = 0;
 // Ten at a time: each case is a few processes, and a loaded machine makes the timed ones unreliable.
-await Promise.all(Array.from({ length: 10 }, async () => {
+await Promise.all(Array.from({ length: Number(process.env.BRAINS_TEST_JOBS ?? 10) }, async () => {
   while (next < picked.length) {
     const i = next++;
     const [name, run] = picked[i];
@@ -738,6 +806,7 @@ await Promise.all(Array.from({ length: 10 }, async () => {
     await rig.down();
     if (rig.problems.length) failed++;
     console.log(`  ${rig.problems.length ? "FAIL" : "PASS"}  ${name}${rig.problems.map((p) => `\n        ${p.slice(0, 600)}`).join("")}`);
+    if (rig.problems.length) console.log(rig.log().split("\n").filter((l) => l.includes("capture")).slice(-12).map((l) => `        | ${l}`).join("\n"));
     // For scripts/mutation-coverage.sh, which needs only one failure.
     if (failed && process.env.BRAINS_FAIL_FAST === "1") { rmSync(root, { recursive: true, force: true }); process.exit(1); }
   }

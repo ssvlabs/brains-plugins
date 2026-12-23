@@ -30,6 +30,8 @@
 #       recognise a repeated turn only while it is the last one it stored.
 
 UNSENT_RUN_SECONDS=45     # no turn is sent after this; one sent just before can run on
+UNSENT_SHORT_SECONDS=5    # the limit of a request for each further turn that always
+                          # fails, so that some of them do not use up the run
 UNSENT_LOCK_TRIES=120     # quarter seconds a hook's own background part waits
 UNSENT_REFUSED_TRIES=3    # a 4xx answer to the turn itself
 UNSENT_SKIP_TRIES=5       # any other failure: let the turn after it try; twice as many
@@ -135,13 +137,16 @@ _unsent_old() { [ -n "$(find "$1" -maxdepth 0 -mmin +4 2>/dev/null)" ]; }
 # No process holds it: the holder is gone, or it died before it wrote its pid, or
 # the pid now belongs to another program.
 _unsent_abandoned() {  # lock directory
-  local pid
+  local pid args
   pid=""
   [ -f "$1/pid" ] && read -r pid <"$1/pid" 2>/dev/null
   [ -z "$pid" ] || kill -0 "$pid" 2>/dev/null || return 0
   _unsent_old "$1" || return 1
   [ -n "$pid" ] || return 0
-  case "$(ps -ww -o args= -p "$pid" 2>/dev/null)" in ''|*brains-turn.sh*) return 1 ;; esac
+  # Small systems have no ps that takes these options. When nothing names the
+  # program, the age decides: a lock that stays for ever loses each later turn.
+  args=$({ tr '\0' ' ' <"/proc/$pid/cmdline" || ps -ww -o args= -p "$pid"; } 2>/dev/null)
+  case "$args" in *brains-turn.sh*) return 1 ;; esac
 }
 
 # One hook at a time looks again and removes it. Without this, a slow hook that saw
@@ -215,12 +220,14 @@ _unsent_sign_in_works() {
 }
 
 # Does the server know turn ids? Asked once when no answer has shown it yet.
+# 0: yes. 1: no. 2: it could not be asked now.
 _unsent_knows_ids() {
   [ -z "$(_unsent_account_of "$_unsent_fp")" ] || return 0
   [ "$_unsent_no_accounts" = "0" ] || return 1
   ingest_once '{"probe":true}'
   [ "$_outcome" = "ok" ] && _unsent_learn_account && return 0
-  [ "${BRAINS_HTTP_CODE:-}" = "400" ] && _unsent_no_accounts=1
+  [ "${BRAINS_HTTP_CODE:-}" = "400" ] || return 2
+  _unsent_no_accounts=1
   return 1
 }
 
@@ -321,7 +328,7 @@ _unsent_next() {  # session directory, last name handled; sets _unsent_file
 # Returns 1 when the run has to stop: out of time, or the server is not taking
 # turns now.
 _unsent_session() {  # session directory, own record, own text
-  local dir own content last prev f id role sha ts fp tries passed len refused payload suspects need
+  local dir own content last prev f id role sha ts fp tries passed len refused payload suspects need limit
   dir="$1"; own="$2"; content="$3"; last=""; suspects=""; need="$UNSENT_SKIP_TRIES"
   while _unsent_next "$dir" "$last"; do
     [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
@@ -354,7 +361,10 @@ _unsent_session() {  # session directory, own record, own text
         2) return 1 ;;
         # Kept for a later run. Without turn ids on the server it cannot be sent
         # after a later turn (U4), so there it is dropped below.
-        3) if _unsent_knows_ids; then continue; fi; _unsent_text="" ;;
+        3)
+          _unsent_knows_ids
+          case "$?" in 0) continue ;; 2) return 1 ;; esac
+          _unsent_text="" ;;
         *) _unsent_text="" ;;
       esac
     fi
@@ -370,7 +380,9 @@ _unsent_session() {  # session directory, own record, own text
     payload=$(printf '%s' "$_unsent_text" | ingest_payload "${dir##*/}" "$role" "$id" "$ts")
     # Again, because a question to the server can have come first.
     [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
-    ingest_once "$payload"
+    limit=""
+    [ -n "$suspects" ] && [ "$tries" -ge "$UNSENT_SKIP_TRIES" ] && limit="$UNSENT_SHORT_SECONDS"
+    ingest_once "$payload" "$limit"
     if [ "$_outcome" = "expired" ]; then
       if ingest_renew; then last="$prev"; continue; fi
       capture_log "$role" expired
@@ -445,15 +457,20 @@ _unsent_passed() {  # record
 
 # Is it time to try a closed session again? Its last turn has no later one that
 # shows it can never be stored, so after some tries each wait is twice the one
-# before, up to an hour. The time of the last try is the time of the file.
-_unsent_due() {  # first record
-  local id role sha ts fp tries rest
-  IFS=$'\t' read -r id role sha ts fp tries rest <"$1" 2>/dev/null
-  case "$tries" in ''|*[!0-9]*) return 0 ;; esac
-  tries=$((tries - UNSENT_SKIP_TRIES))
-  [ "$tries" -ge 0 ] || return 0
-  [ "$tries" -le 6 ] || tries=6
-  [ -n "$(find "$1" -mmin +"$((1 << tries))" 2>/dev/null)" ]
+# before, up to an hour. The time of the last try is the time of the file. Each
+# record counts, because the first one can be of another account.
+_unsent_due() {  # session directory
+  local f id role sha ts fp tries rest
+  for f in "$1"/[0-9]*; do
+    tries=""
+    IFS=$'\t' read -r id role sha ts fp tries rest <"$f" 2>/dev/null
+    case "$tries" in ''|*[!0-9]*) continue ;; esac
+    tries=$((tries - UNSENT_SKIP_TRIES))
+    [ "$tries" -ge 0 ] || continue
+    [ "$tries" -le 6 ] || tries=6
+    [ -n "$(find "$f" -mmin +"$((1 << tries))" 2>/dev/null)" ] || return 1
+  done
+  return 0
 }
 
 # Send this session's records, then those that other sessions left behind: a
@@ -471,7 +488,8 @@ unsent_send() {  # own record, own text
   unsent_unlock
   while IFS= read -r d <&3; do
     d="$(unsent_dir)/s/$d"
-    [ "$d" != "$dir" ] && _unsent_next "$d" "" && _unsent_due "$_unsent_file" || continue
+    [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 0
+    [ "$d" != "$dir" ] && _unsent_next "$d" "" && _unsent_due "$d" || continue
     _unsent_lock "$d" 1 || continue
     if ! _unsent_session "$d" "" ""; then
       # A turn the server cannot store holds back its own session only.
