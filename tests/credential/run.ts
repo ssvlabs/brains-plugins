@@ -507,15 +507,27 @@ section("health — per capability, ordered by logical generation");
   check("the reverse order also lands on the newer outcome", r.stdout === "rejected", r.stdout);
 }
 {
-  const state = freshState();
+  // Many rounds, each in a new state folder: the writers also race to create it. A round that is
+  // not whole shows the number each writer got: a 0 is a writer that got none, and a number that
+  // occurs twice is a lost update.
   const r = sh(
-    `U="${ORIGIN}/inbox/claude"\nfor i in 1 2 3 4 5 6 7 8 9 10; do ( g=$(brains_health_begin inbox "$U"); brains_health_apply inbox "$U" "$g" "w$g" ) & done\nwait\n` +
+    `U="${ORIGIN}/inbox/claude"; top="$BRAINS_STATE_DIR"\n` +
+      `for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do\n` +
+      `  BRAINS_STATE_DIR="$top/$n"; mkdir "$BRAINS_STATE_DIR"\n` +
+      `  for i in 1 2 3 4 5 6 7 8 9 10; do ( g=$(brains_health_begin inbox "$U"); echo "$g" >>"$top/$n.got"; brains_health_apply inbox "$U" "$g" "w$g" ) & done; wait\n` +
       // Health lives under a per-endpoint namespace, so glob rather than hardcode it.
-      `printf '%s/%s' "$(cat "$BRAINS_STATE_DIR"/health/*/inbox/gen)" "$(cat "$BRAINS_STATE_DIR"/health/*/inbox/applied)"`,
-    { state },
+      `  end="$(cat "$BRAINS_STATE_DIR"/health/*/inbox/gen)/$(cat "$BRAINS_STATE_DIR"/health/*/inbox/applied)"\n` +
+      `  [ "$end" = "10/10" ] && [ "$(sort -n "$top/$n.got" | tr '\\n' ' ')" = "1 2 3 4 5 6 7 8 9 10 " ] || echo "round $n: $end, numbers $(sort -n "$top/$n.got" | tr '\\n' ' ')"\n` +
+      `done`,
   );
   check("ten concurrent writers allocate ten distinct generations with none lost",
-    r.stdout === "10/10", r.stdout);
+    r.status === 0 && r.stdout === "", r.stdout + r.stderr);
+}
+{
+  const r = sh(
+    `top="$BRAINS_STATE_DIR"\nfor n in $(seq 1 60); do for i in 1 2 3 4 5 6 7 8 9 10; do ( mkdir -p "$top/$n/a/b/c" || echo "failed: exit $?, there: $(ls -d "$top/$n/a/b/c" 2>&1)" ) & done; wait; done 2>&1; mkdir --version | head -1`,
+  );
+  check("mkdir -p at the same time", !r.stdout.includes("failed"), r.stdout.slice(0, 1500));
 }
 {
   // The read-scoped token: GET /inbox needs `read`, POST /ingest needs `write`, so this shape
