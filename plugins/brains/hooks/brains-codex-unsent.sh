@@ -8,9 +8,11 @@
 # goes through `codex app-server`, so Codex uses its own sign-in for it.
 #
 #   unsent-codex/<tries>-<ms>-<pid>   one turn: turn id, session, role, hash, length,
-#                                     time, start of the Codex process, folder, transcript
+#                                     time, start of the Codex process, where Codex
+#                                     keeps its sign-in, folder, transcript
 #   unsent-codex/.run-<n>             a send was started in this ten-minute slot
 #   unsent-codex/.skip                where the next send goes on, after one that stored nothing
+#   unsent-codex/.other               where and when a setting last changed the brains server
 #
 # FOUR INVARIANTS:
 #
@@ -21,8 +23,9 @@
 #   C3. A turn goes only to the account that made it. The server stores it only when the
 #       sign-in is older than the Codex process that made it, because a newer one can be
 #       another account's. A turn is not recorded while a setting of the user or of the
-#       project changes the brains server, and the sender drops a turn from a folder where
-#       Codex uses other brains settings.
+#       project changes the brains server, nor later by a Codex process from that time. The
+#       sender does not start while the user's settings do that, and drops a turn when the
+#       place of the sign-in changed or when Codex uses other brains settings in its folder.
 #   C4. Nothing here delays the turn or prints: the send runs in the background.
 set -u
 
@@ -72,7 +75,7 @@ changes_brains() {  # config file
     /^[ \t]*\[/ { at = $0; key = "" }
     !/^[ \t]*\[/ { key = $0; if (key !~ /^[^=]*mcp_servers[ \t"\047]*=/) sub(/=.*/, "", key) }
     { path = at " " key }
-    path ~ /mcp_servers.*brains/ && path !~ /brains["\047 \t]*\.[ \t]*tools/ { found = 1 }
+    path ~ /mcp_servers.*[^A-Za-z0-9_-]brains([^A-Za-z0-9_-]|$)/ && path !~ /brains["\047 \t]*\.[ \t]*tools/ { found = 1 }
     END { exit !found }' "$1" 2>/dev/null
 }
 
@@ -80,11 +83,45 @@ project_changes_brains() {  # folder of the turn
   local dir
   dir="$1"
   while :; do
-    [ -e "$dir/.codex/config.toml" ] && [ ! "$dir/.codex/config.toml" -ef "$CONFIG" ] &&
-      changes_brains "$dir/.codex/config.toml" && return 0
+    if [ -e "$dir/.codex/config.toml" ] && [ ! "$dir/.codex/config.toml" -ef "$CONFIG" ] &&
+       { changes_brains "$dir/.codex/config.toml" || grep -q mcp_oauth "$dir/.codex/config.toml"; }; then
+      note_other "$dir"
+      return 0
+    fi
     [ -n "$dir" ] || return 1
     dir="${dir%/*}"
   done
+}
+
+# Codex reads its settings when it starts, so a process can go on with settings that are
+# gone from the file. Keeps the last time that a setting in this folder changed brains.
+note_other() {  # folder, "/" for the settings of the user
+  local at dir
+  private_dir || return 0
+  ( umask 077
+    { [ ! -f "$DIR/.other" ] || while IFS=$'\t' read -r at dir; do
+        [ "$dir" = "$1" ] || printf '%s\t%s\n' "$at" "$dir"
+      done <"$DIR/.other"
+      printf '%s\t%s\n' "$(date +%s)" "${1:-/}"; } >"$DIR/.other.$$" && mv -f "$DIR/.other.$$" "$DIR/.other" ) 2>/dev/null
+}
+
+was_other() {  # start of the Codex process, folder of the turn
+  local at dir
+  [ -f "$DIR/.other" ] || return 1
+  while IFS=$'\t' read -r at dir; do
+    case "$at" in ''|*[!0-9]*) continue ;; esac
+    [ "$at" -ge "$1" ] || continue
+    [ "$dir" != "/" ] || return 0
+    case "$2/" in "$dir"/*) return 0 ;; esac
+  done <"$DIR/.other"
+  return 1
+}
+
+# The place where Codex keeps its sign-ins: another one can hold another account.
+sign_in_store() {
+  local line
+  line=$(grep -E '^[[:space:]]*"?mcp_oauth_credentials_store' "$CONFIG" 2>/dev/null | sed 's/#.*//' | tr -cd 'A-Za-z0-9_=')
+  printf '%s' "${line:--}"
 }
 
 # The Codex process that runs this hook. Sets CODEX_BIN and CODEX_SECONDS, its age.
@@ -117,7 +154,7 @@ private_dir() {
 }
 
 record() {  # hook input; the text stays out of every argument list
-  local role fields turn session cwd file len sha ms
+  local role fields turn session cwd file len sha ms since
   fields=$(printf '%s' "$1" | jq -r "$_UNSENT_NORM"'
     (if .hook_event_name == "UserPromptSubmit" then ["user", .prompt] else ["assistant", .last_assistant_message] end) as [$role, $text]
     | select(.agent_id == null and ($text | type) == "string" and ($text | norm | length) > 0)
@@ -127,12 +164,13 @@ record() {  # hook input; the text stays out of every argument list
   IFS=$'\t' read -r turn session cwd file role len ms <<<"$fields"
   case "$turn$session" in *[!A-Za-z0-9-]*) return 1 ;; esac
   case "$cwd" in /*) ;; *) return 1 ;; esac
-  ! project_changes_brains "$cwd" && ! changes_brains "$CONFIG" || return 1
+  since=$((ms / 1000 - CODEX_SECONDS))
+  [ "$OTHER" = "0" ] && ! project_changes_brains "$cwd" && ! was_other "$since" "$cwd" || return 1
   sha=$(printf '%s' "$1" | jq -j "$_UNSENT_NORM"'(if .hook_event_name == "UserPromptSubmit" then .prompt else .last_assistant_message end) | norm' 2>/dev/null | _unsent_sha)
   [ -n "$sha" ] && private_dir || return 1
   ( umask 077
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$turn" "$session" "$role" "$sha" "$len" \
-      "$((ms / 1000))" "$((ms / 1000 - CODEX_SECONDS))" "$cwd" "$file" >"$DIR/.new.$$" &&
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$turn" "$session" "$role" "$sha" "$len" \
+      "$((ms / 1000))" "$since" "$(sign_in_store)" "$cwd" "$file" >"$DIR/.new.$$" &&
       mv -f "$DIR/.new.$$" "$DIR/0-$ms-$$" ) 2>/dev/null
 }
 
@@ -148,7 +186,7 @@ send_due() {
     elif [ $((ms / 1000)) -le $((now - MIN_AGE)) ]; then due=0; fi
   done
   [ "$due" -eq 0 ] || return 1
-  find "$DIR" -maxdepth 1 \( -name '.pipes.*' -o -name '.new.*' \) -mmin +10 -exec rm -rf {} + 2>/dev/null
+  find "$DIR" -maxdepth 1 \( -name '.pipes.*' -o -name '.new.*' -o -name '.other.*' \) -mmin +10 -exec rm -rf {} + 2>/dev/null
   old=$(find "$DIR" -maxdepth 1 -name '.run-*' ! -name ".run-$((now / SLOT_SECONDS))" 2>/dev/null)
   ( umask 077; set -C; : >"$DIR/.run-$((now / SLOT_SECONDS))" ) 2>/dev/null || return 1
   [ -z "$old" ] || printf '%s\n' "$old" | while IFS= read -r f; do rm -f "$f"; done
@@ -203,11 +241,14 @@ call() {  # method; params on stdin
 # Sets BRAINS_AT to a hash of the brains settings that Codex uses in a folder. ANSWER
 # keeps the whole config.
 brains_at() {  # folder
+  local settings
   BRAINS_AT=""
   call config/read < <(printf '%s' "$1" | jq -Rsc '{cwd: .}') || return 1
-  BRAINS_AT=$(printf '%s' "$ANSWER" | jq -ce --arg me "$PLUGIN" '.result.config | objects
+  settings=$(printf '%s' "$ANSWER" | jq -ce --arg me "$PLUGIN" '.result.config | objects
     | [.mcp_servers.brains, .plugins[$me], .mcp_oauth_credentials_store]
-    | del(.[0].tools?, .[1].mcp_servers?.brains?.tools?)' 2>/dev/null | _unsent_sha)
+    | del(.[0].tools?, .[1].mcp_servers?.brains?.tools?)' 2>/dev/null)
+  [ -n "$settings" ] || return 1   # Codex cannot read the settings now
+  BRAINS_AT=$(printf '%s' "$settings" | _unsent_sha)
   [ -n "$BRAINS_AT" ]
 }
 
@@ -226,7 +267,7 @@ own_brains() {  # folder of the turn, transcript
 }
 
 send_all() {  # directory for the pipes
-  local params f files i left failed streak sent refused other skip
+  local params f files i left failed streak sent refused other skip next
   KNOWN_SAME=""
   mkfifo "$1/in" "$1/out" 2>/dev/null || return 1
   # In /, so that no project's settings apply.
@@ -242,8 +283,9 @@ send_all() {  # directory for the pipes
   printf '{"method":"initialized"}\n' >&3 2>/dev/null
   call hooks/list < <(printf '{"cwds":["/"]}') || return 1
   case "$(printf '%s' "$ANSWER" | jq -r --arg k "$PLUGIN:$CAPTURE_KEY" '
-      [.result.data[0].hooks[] | select(.key == $k + ":user_prompt_submit:0:0" or .key == $k + ":stop:0:0")]
-      | if length == 2 and all(.[]; .enabled and (.trustStatus == "trusted" or .trustStatus == "managed")) then "on" else "off" end' 2>/dev/null)" in
+      .result.data[0] | (.errors // [] | length) as $errors | [.hooks[] | select(.key == $k + ":user_prompt_submit:0:0" or .key == $k + ":stop:0:0")]
+      | if length == 2 and all(.[]; .enabled and (.trustStatus == "trusted" or .trustStatus == "managed")) then "on"
+        elif $errors > 0 then "unknown" else "off" end' 2>/dev/null)" in
     on) ;;
     off) rm -f "$DIR"/[0-9]-[0-9]*; log "capture is off: the unsent turns were deleted"; return 0 ;;
     *) return 1 ;;
@@ -265,12 +307,12 @@ send_all() {  # directory for the pipes
 
   sent=0; refused=0; other=0; streak=0; failed=""
   # After a run in which nothing was stored, the first turn is a probe. When it fails
-  # again, go on behind the turns that the last run tried.
-  skip=$(cat "$DIR/.skip" 2>/dev/null); rm -f "$DIR/.skip"
-  case "$skip" in ''|*[!0-9]*) skip=0 ;; esac
-  files=("$DIR"/[0-9]-[0-9]*)
-  [ "$skip" -lt "${#files[@]}" ] || skip=0
-  i=0; left=${#files[@]}
+  # again, go on with the turn that the last run did not reach.
+  files=("$DIR"/[0-9]-[0-9]*); left=${#files[@]}
+  next=$(cat "$DIR/.skip" 2>/dev/null); rm -f "$DIR/.skip"
+  skip=0; i=0
+  while [ "$i" -lt "$left" ]; do [ "${files[$i]##*/}" != "$next" ] || skip="$i"; i=$((i + 1)); done
+  i=0
   while [ "$left" -gt 0 ] && [ "$SECONDS" -lt "$RUN_SECONDS" ] && [ "$streak" -lt 5 ]; do
     f="${files[$i]}"
     try_turn "$f"
@@ -279,17 +321,18 @@ send_all() {  # directory for the pipes
       1) rm -f "$f"; refused=$((refused + 1)); streak=0 ;;
       2) rm -f "$f"; other=$((other + 1)) ;;
       3) failed="$failed ${f##*/}"; streak=$((streak + 1))
-         [ "$i" -gt 0 ] || [ "$skip" -eq 0 ] || i=$((skip - 1)) ;;
+         [ "$i" -gt 0 ] || [ "$skip" -le 1 ] ||
+           files=("$f" "${files[@]:$skip}" "${files[@]:1:$((skip - 1))}") ;;
       *) ;;   # too young
     esac
-    i=$(((i + 1) % ${#files[@]})); left=$((left - 1))
+    i=$((i + 1)); left=$((left - 1))
   done
   # A turn that fails while others are stored goes behind them, and in the end it goes.
   # When nothing was stored, the server can be away, and that costs no try.
   if [ $((sent + refused)) -gt 0 ]; then
     for f in $failed; do retry_later "$f"; done   # names have no spaces
-  elif [ -n "$failed" ]; then
-    ( umask 077; printf '%s' "$i" >"$DIR/.skip" ) 2>/dev/null
+  elif [ "$left" -gt 0 ]; then
+    ( umask 077; printf '%s' "${files[$i]##*/}" >"$DIR/.skip" ) 2>/dev/null
   fi
   set -- "$DIR"/[0-9]-[0-9]*; [ -f "$1" ] || shift
   log "sent again: $sent confirmed, $refused refused by the server, $other from a folder with other settings, $# left"
@@ -298,12 +341,13 @@ send_all() {  # directory for the pipes
 # 0 stored, 1 refused by the server, 2 not a turn of this sign-in or not readable,
 # 3 failed, 4 too young.
 try_turn() {  # record; uses THREAD
-  local turn session role sha len at since cwd file now
+  local turn session role sha len at since store cwd file now
   [ -f "$1" ] && [ ! -L "$1" ] || return 4
-  IFS=$'\t' read -r turn session role sha len at since cwd file <"$1"
+  IFS=$'\t' read -r turn session role sha len at since store cwd file <"$1"
   now=$(date +%s)
   case "$at$since$len" in ''|*[!0-9]*) return 2 ;; esac
   [ "$at" -le $((now - MIN_AGE)) ] || return 4
+  [ "$store" = "$(sign_in_store)" ] || return 2
   own_brains "$cwd" "$file"
   case "$?" in 1) return 2 ;; 2) return 3 ;; esac
   read_text "$turn" "$role" "$sha" "$len" "$file" || return 3
@@ -342,8 +386,10 @@ if ! capture_on "$PLUGIN"; then
   exit 0
 fi
 find_codex || exit 0
+OTHER=0
+! changes_brains "$CONFIG" || { OTHER=1; note_other /; }
 record "$INPUT"
-if private_dir && send_due; then
+if [ "$OTHER" = "0" ] && private_dir && send_due; then
   # Its own process group: Codex stops the group of a hook when the hook ends.
   set -m
   ( send_in_background ) </dev/null >/dev/null 2>&1 &

@@ -302,6 +302,7 @@ for (const [where, setting, kept] of [
   ["user", `[mcp_servers.brains]\nurl = "x"\n`, 0], ["project", `[mcp_servers.brains]\nurl = "x"\n`, 0],
   ["user", `[plugins."brains@brains".mcp_servers.brains]\nenabled = false\n`, 0], ["project", `mcp_servers.'brains'.enabled = false\n`, 0],
   ["project", `[mcp_servers]\nbrains = { url = "x" }\n`, 0], ["project", `mcp_servers = { brains = { url = "x" } }\n`, 0],
+  ["project", `mcp_oauth_credentials_store = "file"\n`, 0], ["user", `[mcp_servers.brains-stage]\nurl = "x"\n[mcp_servers.my_brains]\nurl = "x"\n`, 1],
   ["user", `[plugins."brains@brains".mcp_servers.brains.tools.search]\napproval_mode = "approve"\n`, 1],
   ["project", `[mcp_servers.other]\ncommand = "/home/x/brains/run"\n# mcp_servers.brains\n[features]\nx = true\n`, 1],
 ] as const) test(`${kept ? "a" : "no"} record with this ${where} setting: ${setting.replaceAll("\n", " ")}`, async (r) => {
@@ -323,6 +324,55 @@ test("the turns keep their order after the server was away", async (r) => {
   for (const [i, t] of all.entries()) await r.turn("s1", `turn-${i}`, "user", t);
   await r.later(); r.status = 200; await r.later(); await r.later();
   eq(r.brains.of("alice"), all);
+});
+test("a later change of the user's brains settings sends no old turn, and they go after it", async (r) => {
+  r.status = 503; await r.turn("s1", "turn-1", "user", "alice's"); r.status = 200;
+  r.config(`${ON}[mcp_servers.brains]\nurl = "x"\n`); r.signIn("bob", 60);
+  await Bun.sleep(2_100); await r.turn("s2", "turn-2", "user", "bob's"); await Bun.sleep(1_500); await r.idle();
+  eq([r.brains.calls, r.kept().length], [[], 1]);
+  r.config(ON); r.signIn("alice", 60); await r.later();
+  eq([r.brains.of("alice"), r.brains.of("bob")], [["alice's"], []]);
+});
+test("a turn is dropped when Codex keeps its sign-in in another place", async (r) => {
+  r.status = 503; await r.turn("s1", "turn-1", "user", "alice's"); r.status = 200;
+  r.config(`mcp_oauth_credentials_store = "file" # x\n${ON}`); r.signIn("bob", 60); await r.later();
+  eq([r.brains.calls, r.kept()], [[], []]);
+  await r.turn("s1", "turn-2", "user", "bob's"); await r.later();
+  eq(r.brains.of("bob"), ["bob's"]);
+});
+for (const where of ["user", "project"])
+  test(`a Codex process from the time of another ${where} setting records nothing`, async (r) => {
+    const setting = `[mcp_servers.brains]\nurl = "x"\n`, project = join(r.dir, "p"), sub = join(project, "sub");
+    mkdirSync(join(project, ".codex"), { recursive: true }); mkdirSync(sub);
+    if (where === "user") r.config(`${ON}${setting}`); else writeFileSync(join(project, ".codex", "config.toml"), setting);
+    await r.turn("s1", "turn-1", "user", "one", { event: { cwd: sub } });
+    r.config(ON); rmSync(join(project, ".codex"), { recursive: true });
+    const other = join(r.dir, "state", "unsent-codex", ".other"), line = readFileSync(other, "utf8");
+    // Each hook of the stub is a new process, so the time of the note moves instead.
+    writeFileSync(other, line.replace(/^\d+/, String(Math.floor(Date.now() / 1000) + 30)));
+    await r.turn("s1", "turn-2", "user", "two", { event: { cwd: sub } });
+    eq(r.kept(), []);
+    if (where === "project") { await r.turn("s2", "turn-3", "user", "elsewhere", { event: { cwd: `${project}x` } }); eq(r.kept().length, 1, "another folder"); rmSync(join(r.dir, "state", "unsent-codex", r.kept()[0])); }
+    writeFileSync(other, line.replace(/^\d+/, "1000"));
+    await r.turn("s1", "turn-4", "user", "four", { event: { cwd: sub } });
+    eq(r.kept().length, 1, "a newer process");
+  });
+test("settings that Codex cannot read delete no turn", async (r) => {
+  const project = join(r.dir, "project"); mkdirSync(project);
+  r.set({ broken: true }); await r.turn("s1", "turn-1", "user", "one", { event: { cwd: project } }); await r.later();
+  eq(r.kept().length, 1, "of the user");
+  r.set({ broken: false, brokenFolder: project }); await r.later();
+  eq(r.kept().length, 1, "of the folder");
+  r.set({ brokenFolder: undefined }); await r.later();
+  eq(r.brains.of("alice"), ["one"]);
+});
+test("no turn is passed over for ever when others always fail", async (r) => {
+  r.refuse = (a) => a.content.startsWith("bad");
+  r.status = 503;
+  for (const [i, t] of ["bad 0", "good 1", "good 2", "good 3", "good 4", "bad 5"].entries()) await r.turn("s1", `turn-${i}`, "user", t);
+  await r.later(); await r.later(); r.status = 200;
+  await r.later(); await r.later();
+  eq(r.brains.of("alice").sort(), ["good 1", "good 2", "good 3", "good 4"]);
 });
 test("a link in place of the folder is not followed", async (r) => {
   const elsewhere = join(r.dir, "elsewhere"); mkdirSync(elsewhere);

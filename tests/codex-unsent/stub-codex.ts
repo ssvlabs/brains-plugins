@@ -37,8 +37,9 @@ for await (const chunk of Bun.stdin.stream()) {
     say({ method: "note", params: { id: m.id, text: `"id":${m.id},` } });   // a notification that looks like an answer
     if (m.method === "hooks/list") {
       const hook = (event: string) => ({ key: `brains@brains:hooks/codex-capture-hooks.json:${event}:0:0`, enabled: s.enabled ?? true, trustStatus: s.trust ?? "trusted" });
-      say({ id: m.id, result: { data: [{ hooks: [hook("user_prompt_submit"), hook("stop")] }] } });
-    } else if (m.method === "config/read") say({ id: m.id, result: { config: s.projects?.[m.params.cwd] ?? s.config ?? { mcp_servers: null, plugins: {} } } });
+      say({ id: m.id, result: { data: [s.broken ? { hooks: [], errors: [{ message: "bad config" }] } : { hooks: [hook("user_prompt_submit"), hook("stop")], errors: [] }] } });
+    } else if (m.method === "config/read" && s.brokenFolder === m.params.cwd) say({ id: m.id, error: { code: -32603, message: "bad config" } });
+    else if (m.method === "config/read") say({ id: m.id, result: { config: s.projects?.[m.params.cwd] ?? s.config ?? { mcp_servers: null, plugins: {} } } });
     else if (m.method === "thread/start") say({ id: m.id, result: { thread: { id: "thread-1" } } });
     else if (m.method === "mcpServer/tool/call") {
       void toolCall(m, s);   // Codex reads the next request during a call
