@@ -208,8 +208,8 @@ class Rig {
     while (Date.now() < end) { if (!busy()) { await sleep(60); if (!busy()) return; } await sleep(40); }
     this.problems.push("background work did not end");
   }
-  // The server has refused an expired token, so the hook now waits for a renewal.
-  async refused() { for (let i = 0; i < 400 && !this.requests.some((q) => q.answer === 401); i++) await sleep(25); }
+  // The server has refused a turn for its expired token, so the hook now waits for a renewal.
+  async refused() { for (let i = 0; i < 400 && !this.requests.some((q) => q.answer === 401 && q.body.content); i++) await sleep(25); }
   texts(session: string, account = "alice") { return (this.stored[account] ?? []).filter((t) => t.session === session).map((t) => t.content); }
   check(name: string, ok: unknown, detail: unknown = "") { if (!ok) this.problems.push(`${name}: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`); }
   same(name: string, got: unknown, want: unknown) { this.check(name, JSON.stringify(got) === JSON.stringify(want), { got, want }); }
@@ -785,6 +785,24 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     await r.turn("s", 2);
     r.same("bob", r.texts("s", "bob"), pair(2));
     r.same("alice", r.texts("s"), []);
+  },
+  "a run that has started sends no kept turn after a sign-out or with another sign-in": async (r) => {
+    await r.turn("s", 0);
+    for (const [n, token] of [[1, ""], [2, "tok-b1"]] as const) {
+      await r.down(); await r.turn("s", n); r.up();
+      const before = r.requests.length;
+      r.answer = () => "slow";
+      const run = r.user("s", `next ${n}`);
+      for (let i = 0; i < 400 && r.requests.length === before; i++) await sleep(25);
+      r.signIn(token, token ? "bob" : undefined);
+      await run; await r.idle();
+      r.same("only the request that was open", r.requests.length - before, 1);
+      r.answer = () => "ok";
+      r.signIn("tok-a1", "alice");
+      await r.user("s", `last ${n}`); await r.idle();
+    }
+    r.same("all arrive for their account", r.texts("s"), [...pair(0, 1), "next 1", "last 1", ...pair(2), "next 2", "last 2"]);
+    r.same("nothing for the other account", r.texts("s", "bob"), []);
   },
   "turns made while signed out are never sent": async (r) => {
     await r.turn("s", 1);

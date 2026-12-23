@@ -40,6 +40,7 @@ _unsent_fp=""
 _unsent_no_accounts=0
 _unsent_locked=""
 _unsent_pid=""
+_unsent_read_at=0
 _unsent_stop_at=0
 _outcome=""
 
@@ -50,6 +51,25 @@ unsent_dir() { printf '%s/unsent' "$(brains_state_dir)"; }
 unsent_fingerprint() {
   { cat "$BRAINS_CRED_CONFIG"; printf '%s' "$BRAINS_URL_INGEST"; } 2>/dev/null |
     _unsent_sha
+}
+
+# Is this still the sign-in of the machine? A run can last a minute, and nothing may
+# be sent after a sign-out. Read again at most once in a second. In a subshell that
+# forgets the one in use first, because a read removes it.
+_unsent_signed_in() {
+  local now
+  [ "$SECONDS" -ne "$_unsent_read_at" ] || return 0
+  now=$(
+    BRAINS_CRED_CONFIG=""; _brains_cfg_suffix="check.$RANDOM"
+    trap 'brains_cred_return "$BRAINS_CRED_CONFIG"' EXIT
+    ! brains_resolve_credential "$BASE" >/dev/null 2>&1 || unsent_fingerprint
+  )
+  if [ "$now" != "$_unsent_fp" ]; then
+    log "capture: stopped, the sign-in changed or could not be read; the turns are kept"
+    _unsent_stop_at=0   # for all sessions
+    return 1
+  fi
+  _unsent_read_at="$SECONDS"
 }
 
 _unsent_sha() {  # stdin
@@ -328,7 +348,7 @@ _unsent_session() {  # session directory, own record, own text
   local dir own content last ahead prev f id role sha ts fp tries passed len refused payload failed failures stored
   dir="$1"; own="$2"; content="$3"; last=""; ahead="/"; failed=""; failures=0; stored=0
   while _unsent_next "$dir" "$last" "$ahead" "${failed:+fewest}"; do
-    [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
+    [ "$SECONDS" -lt "$_unsent_stop_at" ] && _unsent_signed_in || return 1
     f="$_unsent_file"; prev="$last"
     if [ -n "$failed" ]; then ahead="$ahead${f##*/}/"; else last="${f##*/}"; fi
     id=""; role=""; sha=""; ts=""; fp=""; tries=""; passed=""; len=""; refused=""
@@ -378,7 +398,7 @@ _unsent_session() {  # session directory, own record, own text
 
     payload=$(printf '%s' "$_unsent_text" | ingest_payload "${dir##*/}" "$role" "$id" "$ts")
     # Again, because a question to the server can have come first.
-    [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
+    [ "$SECONDS" -lt "$_unsent_stop_at" ] && _unsent_signed_in || return 1
     ingest_once "$payload"
     if [ "$_outcome" = "expired" ]; then
       if ingest_renew; then last="$prev"; ahead="${ahead%"${f##*/}/"}"; continue; fi
@@ -485,6 +505,7 @@ unsent_send() {  # own record, own text
   _unsent_fp=$(unsent_fingerprint)
   _unsent_stop_at=$((SECONDS + UNSENT_RUN_SECONDS))
   _unsent_lock "$dir" "$UNSENT_LOCK_TRIES" || return 0
+  _unsent_signed_in || return 0
   _unsent_meet_account
   _unsent_session "$dir" "$1" "$2" || return 0
   unsent_unlock
