@@ -50,23 +50,26 @@ def _secret_replace($r):
       | join("")
     end;
 
-# Lines in groups of about this many characters: jq counts each match from the start of its string,
+# Parts in groups of about this many characters: jq counts each match from the start of its string,
 # so many matches in one long string take time with the square of its length.
-def _secret_groups:
-  split("\n") as $lines
-  | [ foreach range($lines | length) as $i ({size: 0};
-        (.size + ($lines[$i] | length) + 1) as $size
+def _secret_groups($separator):
+  split($separator) as $parts
+  | [ foreach range($parts | length) as $i ({size: 0};
+        (.size + ($parts[$i] | length) + 1) as $size
         | if $size > 20000 then {size: 0, end: ($i + 1)} else {size: $size} end;
         .end // empty) ] as $ends
   | ([0] + $ends) as $starts
-  | [ range($starts | length) as $i | $lines[$starts[$i]:($ends[$i] // ($lines | length))]
-      | select(length > 0) | join("\n") ];
+  | [ range($starts | length) as $i | $parts[$starts[$i]:($ends[$i] // ($parts | length))]
+      | select(length > 0) | join($separator) ];
 
-# Only the first rule, for private keys, reads more than one line.
+def _secret_rest: reduce _secret_rules[1:][] as $r (.; _secret_replace($r));
+
+# Only the first rule, for private keys, reads more than one line. A long line, usually JSON, is
+# divided between its objects.
 def remove_secrets:
   if . == "" then . else
     _secret_replace(_secret_rules[0])
-    | _secret_groups
-    | map(reduce _secret_rules[1:][] as $r (.; _secret_replace($r)))
+    | _secret_groups("\n")
+    | map(if length > 40000 then _secret_groups("},") | map(_secret_rest) | join("},") else _secret_rest end)
     | join("\n")
   end;

@@ -83,8 +83,8 @@ _unsent_sha() {  # stdin
 # the end from the end: `\s+$` takes minutes on a long run of spaces.
 _UNSENT_NORM='def norm: if test("\\S") then capture("^\\s*(?<t>[\\s\\S]*\\S)").t else "" end;'
 
-# The id that is sent: the record's id with a hash of the filtered text. The hash in
-# the record is of the full text, and would let its reader try passwords.
+# The id that is sent: the record's id with a hash of the filtered text. A hash of
+# the full text would let its reader try passwords.
 _unsent_sent_id() {  # the record's id, text
   local text
   text=$(printf '%s' "$2" | jq -L "$HOOK_DIR/lib" -Rsj "include \"brains-secrets\"; $_UNSENT_NORM remove_secrets | norm" 2>/dev/null) &&
@@ -356,7 +356,7 @@ _unsent_next() {  # session directory, last name, names out of order, "fewest" o
 # Returns 1 when the run has to stop: out of time, or the server is not taking
 # turns now.
 _unsent_session() {  # session directory, own record, own text
-  local dir own content last ahead prev f id role sha ts fp tries passed len refused payload failed failures stored
+  local dir own content last ahead prev f id role sha ts fp tries passed len refused sent payload failed failures stored
   dir="$1"; own="$2"; content="$3"; last=""; ahead="/"; failed=""; failures=0; stored=0
   while _unsent_next "$dir" "$last" "$ahead" "${failed:+fewest}"; do
     [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
@@ -407,8 +407,18 @@ _unsent_session() {  # session directory, own record, own text
       continue
     fi
 
-    payload=$(sent=$(_unsent_sent_id "$id" "$_unsent_text") &&
-      printf '%s' "$_unsent_text" | ingest_payload "${dir##*/}" "$role" "$sent" "$ts") || payload=""
+    # Decided once and written down before the first request: another version of the
+    # filter could give another id, and a turn that is stored would be stored again.
+    sent="$id"
+    if [ "${id##*:}" = "$sha" ]; then
+      sent=$(_unsent_sent_id "$id" "$_unsent_text")
+      if [ -n "$sent" ] && [ "$sent" != "$id" ]; then
+        id="$sent"
+        _unsent_write "$f" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed" "$len" "$refused" || sent=""
+      fi
+    fi
+    payload=""
+    [ -z "$sent" ] || payload=$(printf '%s' "$_unsent_text" | ingest_payload "${dir##*/}" "$role" "$sent" "$ts") || payload=""
     # Again, because a question to the server can have come first.
     [ "$SECONDS" -lt "$_unsent_stop_at" ] && _unsent_signed_in || return 1
     if [ -n "$payload" ]; then

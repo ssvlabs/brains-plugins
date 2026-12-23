@@ -939,6 +939,18 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.check("the same id for two passwords", ids[0] && ids[0] === ids[1], ids);
     r.check("the id names its prompt and role", ids[0].startsWith("55555555-0000-4000-8000-000000000000:user:"), ids);
   },
+  "a turn keeps its id when the filter changes between two tries": async (r) => {
+    r.limits({});
+    const file = join(r.hooks, "lib", "brains-secrets.jq");
+    r.answer = () => "store-then-stall";
+    await r.user("s", "password: FAKEfake0"); await r.idle();
+    r.answer = () => "ok";
+    writeFileSync(file, readFileSync(file, "utf8").replace("[secret removed: ", "[other mark: "));
+    await r.turn("s", 2);
+    const ids = r.requests.filter((q) => q.body.content.startsWith("password")).map((q) => q.body.turn_id);
+    r.check("sent two times with one id", ids.length === 2 && ids[0] === ids[1], ids);
+    r.same("stored once", r.texts("s"), ["password: [secret removed: password]", ...pair(2)]);
+  },
   "a filter that fails sends nothing, and the turns go out when it works again": async (r) => {
     r.limits({});
     const module = join(r.hooks, "lib", "brains-secrets.jq"), good = readFileSync(module);
