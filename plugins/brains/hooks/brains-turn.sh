@@ -94,11 +94,11 @@ _mode="turn"
 log() { mkdir -p "$STATE_DIR" 2>/dev/null; printf '[%s] [%s] %s\n' "$(date -u +%FT%TZ)" "$_mode" "$*" >> "$LOG" 2>/dev/null; }
 
 # A busy machine can pass the time limit of the read, which says nothing about
-# the sign-in, so a file is read once more. Never the keychain: each read of it
-# can show the user a prompt.
+# the sign-in, so a file whose read failed is read once more. Never the keychain:
+# each read of it can show the user a prompt.
 _resolved=1
 brains_resolve_credential "$BASE" || _resolved=0
-if [ "$_resolved" = "0" ] && [ "$BRAINS_CRED_STATE" = "indeterminate" ] &&
+if [ "$_resolved" = "0" ] && [ "$BRAINS_CRED_UNREAD" = "1" ] &&
    { [ -n "${BRAINS_CLAUDE_CREDENTIALS_FILE:-}" ] || ! command -v security >/dev/null 2>&1; }; then
   brains_resolve_credential "$BASE" && _resolved=1
 fi
@@ -134,11 +134,11 @@ ingest_payload() {  # session, role, turn id, time
      + (if $id == "" then {} else {turn_id:$id, ts:$ts} end)'
 }
 
-ingest_once() {  # payload; sets _outcome
+ingest_once() {  # payload, seconds; sets _outcome
   # An explicit ceiling: the request is backgrounded, and an unbounded one would
   # linger instead of exiting. It is far above a normal answer, because a request
   # given up on early may still be stored.
-  if brains_request ingest "$BRAINS_URL_INGEST" --max-time 20 \
+  if brains_request ingest "$BRAINS_URL_INGEST" --max-time "${2:-20}" \
        -X POST -H "Content-Type: application/json" --data-binary @- < <(printf '%s' "$1"); then
     _outcome="ok"
   elif [ "$BRAINS_HTTP_BLOCKED" = "1" ]; then

@@ -164,9 +164,10 @@ brains tools — that is `claude mcp login plugin:brains:brains` above.
 
 When brains cannot be reached, the plugin keeps a short note of each turn it could not save and
 sends that turn again with one of your next turns, from the transcript that Claude Code already
-keeps on your machine. The note holds ids, a time, a length and one-way hashes. It holds no chat text and no
-token, and only your user can read it. A note is removed when brains confirms the turn, or after a
-week.
+keeps on your machine. The note holds ids, a time, a length and one-way hashes. A small file next to
+the notes holds the full path of that transcript, which usually contains your user name and the name of
+the project folder. There is no chat text and no token in these files, and only your user can read them. A
+note is removed when brains confirms the turn or keeps refusing it, and after a week at the latest.
 
 A turn is sent again only to the brains account that was signed in when you made it. A turn you
 make while you are signed out is never saved. A note stays when you sign out, so a turn made

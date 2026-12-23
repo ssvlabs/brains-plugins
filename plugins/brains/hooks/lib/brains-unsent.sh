@@ -8,8 +8,9 @@
 # first, with the text read again from the client's transcript file.
 #
 #   unsent/acct/<sign-in>            the account key the server gave that sign-in
-#   unsent/s/<session>/transcript-<hash>   where the client keeps this conversation;
-#                                    more than one when the client moved it
+#                                    ("-" when it gave none)
+#   unsent/s/<session>/transcript-<hash>   the full path of the file where the client
+#                                    keeps this conversation; more than one when it moved
 #   unsent/s/<session>/<ms>-<role>-<pid>
 #                                    one turn: id, role, hash, time, sign-in, tries,
 #                                    how often a later turn was stored first, length,
@@ -17,9 +18,9 @@
 #
 # FOUR INVARIANTS:
 #
-#   U1. No chat text and no token is written here. The hash finds the turn in the
-#       transcript; <sign-in> is a one-way fingerprint. Directories are 700 and
-#       files are 600.
+#   U1. No chat text and no token is written here, but the path of the transcript is. The
+#       hash finds the turn in it; <sign-in> is a one-way fingerprint. Directories
+#       are 700 and files are 600.
 #   U2. Only a turn whose own hook ran with a sign-in is recorded. A turn made
 #       while capture was off has no record, so it is never sent later.
 #   U3. A record is sent only with the sign-in it was made with, or with one the
@@ -28,16 +29,18 @@
 #   U4. One sender per session, in order. The server that knows no turn ids can
 #       recognise a repeated turn only while it is the last one it stored.
 
-UNSENT_RUN_SECONDS=45     # no new request after this; the next hook goes on
+UNSENT_RUN_SECONDS=45     # no turn is sent after this; one sent just before can run on
 UNSENT_LOCK_TRIES=120     # quarter seconds a hook's own background part waits
 UNSENT_REFUSED_TRIES=3    # a 4xx answer to the turn itself
-UNSENT_SKIP_TRIES=5       # any other failure: let the turn after it try
+UNSENT_SKIP_TRIES=5       # any other failure: let the turn after it try; twice as many
+                          # for each further one, so an outage stays at few requests
 UNSENT_DROP_TRIES=10      # dropped when later turns were stored in this many runs
 UNSENT_KEEP_DAYS=7
 
 _unsent_fp=""
 _unsent_no_accounts=0
 _unsent_locked=""
+_unsent_pid=""
 _unsent_stop_at=0
 _outcome=""
 
@@ -75,6 +78,8 @@ unsent_add() {  # session, prompt id, transcript, role, content
   [ -n "$fp" ] && [ -n "$sha" ] && [ -n "$path" ] && [ "${len:-0}" -gt 0 ] || return 1
   case "$ms" in ''|*[!0-9]*) return 1 ;; esac
   dir="$(unsent_dir)/s/$1"
+  # The account of this sign-in is kept as long as this record can need it.
+  touch -c "$(unsent_dir)/acct/$fp" 2>/dev/null
   name="$ms-$4-$$"
   ( umask 077
     mkdir -p "$dir" && _unsent_private "$dir" &&
@@ -100,24 +105,23 @@ _unsent_write() {  # path, id, role, hash, time, sign-in, tries, passed, length,
 
 # ------------------------------------------------------------------- the lock
 # Holds the pid of the background subshell, not $$: that is the hook, which has
-# already exited. A holder that was killed is replaced at once; the age limit is
-# for one that died before it wrote its pid, and is longer than any run.
+# already exited. A holder that was killed is replaced at once. A live one keeps
+# the lock however old it is, because a computer that slept makes it look old.
 _unsent_lock() {  # session directory, tries
-  local d n pid
+  local d n
   d="$1/.lock"; n="$2"
   _unsent_private "$1" || return 1
+  _unsent_pid=$(exec sh -c 'echo "$PPID"')
+  [ -n "$_unsent_pid" ] || return 1
   while [ "$n" -gt 0 ]; do
     if ( umask 077; mkdir "$d" ) 2>/dev/null; then
-      pid=$(exec sh -c 'echo "$PPID"')
-      printf '%s\n' "$pid" >"$d/pid" 2>/dev/null
+      # Never over another pid: a hook that slept here can have lost the directory.
+      ( umask 077; set -C; printf '%s\n' "$_unsent_pid" >"$d/pid" ) 2>/dev/null || return 1
       _unsent_locked="$d"
       return 0
     fi
-    pid=""
-    [ -f "$d/pid" ] && read -r pid <"$d/pid" 2>/dev/null
-    if { [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; } ||
-       [ -n "$(find "$d" -maxdepth 0 -mmin +4 2>/dev/null)" ]; then
-      rm -f "$d/pid" 2>/dev/null; rmdir "$d" 2>/dev/null
+    if _unsent_abandoned "$d"; then
+      _unsent_break "$d"
     else
       [ "$n" -gt 1 ] && sleep 0.25
     fi
@@ -125,10 +129,41 @@ _unsent_lock() {  # session directory, tries
   done
   return 1
 }
+
+_unsent_old() { [ -n "$(find "$1" -maxdepth 0 -mmin +4 2>/dev/null)" ]; }
+
+# No process holds it: the holder is gone, or it died before it wrote its pid, or
+# the pid now belongs to another program.
+_unsent_abandoned() {  # lock directory
+  local pid
+  pid=""
+  [ -f "$1/pid" ] && read -r pid <"$1/pid" 2>/dev/null
+  [ -z "$pid" ] || kill -0 "$pid" 2>/dev/null || return 0
+  _unsent_old "$1" || return 1
+  [ -n "$pid" ] || return 0
+  case "$(ps -ww -o args= -p "$pid" 2>/dev/null)" in ''|*brains-turn.sh*) return 1 ;; esac
+}
+
+# One hook at a time looks again and removes it. Without this, a slow hook that saw
+# the dead holder would remove the lock that a faster one has taken since.
+_unsent_break() {  # lock directory
+  if ! ( umask 077; mkdir "$1.take" ) 2>/dev/null; then
+    _unsent_old "$1.take" && rmdir "$1.take" 2>/dev/null
+    sleep 0.25
+    return 0
+  fi
+  _unsent_abandoned "$1" && { rm -f "$1/pid" 2>/dev/null; rmdir "$1" 2>/dev/null; }
+  rmdir "$1.take" 2>/dev/null
+}
+
 unsent_unlock() {
-  [ -n "$_unsent_locked" ] || return 0
-  rm -f "$_unsent_locked/pid" 2>/dev/null; rmdir "$_unsent_locked" 2>/dev/null
+  local d pid
+  d="$_unsent_locked"; pid=""
+  [ -n "$d" ] || return 0
   _unsent_locked=""
+  [ -f "$d/pid" ] && read -r pid <"$d/pid" 2>/dev/null
+  [ "$pid" = "$_unsent_pid" ] || return 0
+  rm -f "$d/pid" 2>/dev/null; rmdir "$d" 2>/dev/null
   return 0
 }
 
@@ -149,6 +184,34 @@ _unsent_learn_account() {
   [ -z "$(_unsent_account_of "$_unsent_fp")" ] || return 0
   ( umask 077; mkdir -p "$(unsent_dir)/acct" && [ ! -L "$(unsent_dir)/acct" ] &&
       printf '%s\n' "$a" >"$(unsent_dir)/acct/$_unsent_fp" ) 2>/dev/null
+}
+
+# Ask for the account when a sign-in is first seen: if each of its turns fails until
+# it is replaced, nothing else says whose they are. A server that has no account
+# keys is asked once, and its first answer with one replaces the mark.
+_unsent_meet_account() {
+  local f
+  f="$(unsent_dir)/acct/$_unsent_fp"
+  [ -n "$_unsent_fp" ] && [ ! -e "$f" ] || return 0
+  ingest_once '{"probe":true}' 5
+  if [ "$_outcome" = "ok" ]; then
+    _unsent_learn_account
+  elif [ "${BRAINS_HTTP_CODE:-}" = "400" ]; then
+    _unsent_no_accounts=1
+    ( umask 077; mkdir -p "${f%/*}" && [ ! -L "${f%/*}" ] && printf '%s\n' - >"$f" ) 2>/dev/null
+  fi
+  return 0
+}
+
+# A 403 can be for the turn, for example from a filter in front of the server, or
+# for the sign-in. It is for the turn only when the same sign-in gets an answer
+# from the server to a question without text.
+_unsent_sign_in_works() {
+  [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
+  ingest_once '{"probe":true}'
+  [ "$_outcome" = "ok" ] && _unsent_learn_account && return 0
+  # The answer of a server without account keys, which checks the sign-in first.
+  [ "${BRAINS_HTTP_CODE:-}" = "400" ]
 }
 
 # Does the server know turn ids? Asked once when no answer has shown it yet.
@@ -186,13 +249,14 @@ _unsent_same_account() {  # sign-in of the record
 # ------------------------------------------------------------------- the text
 # Sets _unsent_text from the transcript. The reader takes one line at a time and
 # skips any that is not whole JSON, so a half-written line costs only itself.
-# Returns 1 when it is not there, 2 when the time is up.
+# Returns 1 when it is not there, 2 when the time is up, 3 when it can be in a
+# transcript that cannot be read now.
 _unsent_read_text() {  # session directory, id, role, hash, length
-  local file prompt from line t
-  prompt="${2%%:*}"
+  local file prompt from line t missing
+  prompt="${2%%:*}"; missing=1
   for t in "$1"/transcript-*; do
     file=$(cat "$t" 2>/dev/null)
-    [ -f "$file" ] || continue
+    [ -f "$file" ] && [ -r "$file" ] || { missing=3; continue; }
     from=$(LC_ALL=C grep -n -F -m 1 -- "$prompt" "$file" 2>/dev/null | cut -d: -f1)
     [ -n "$from" ] || continue
     while IFS= read -r line; do
@@ -204,7 +268,7 @@ _unsent_read_text() {  # session directory, id, role, hash, length
   done
   # Only the text the hook was given is sent, so a row that differs is no match.
   _unsent_text=""
-  return 1
+  return "$missing"
 }
 
 # One JSON string per line: each text of the right length that could be the turn,
@@ -257,8 +321,8 @@ _unsent_next() {  # session directory, last name handled; sets _unsent_file
 # Returns 1 when the run has to stop: out of time, or the server is not taking
 # turns now.
 _unsent_session() {  # session directory, own record, own text
-  local dir own content last prev f id role sha ts fp tries passed len refused payload suspect
-  dir="$1"; own="$2"; content="$3"; last=""; suspect=""
+  local dir own content last prev f id role sha ts fp tries passed len refused payload suspects need
+  dir="$1"; own="$2"; content="$3"; last=""; suspects=""; need="$UNSENT_SKIP_TRIES"
   while _unsent_next "$dir" "$last"; do
     [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
     f="$_unsent_file"; prev="$last"; last="${f##*/}"
@@ -285,7 +349,14 @@ _unsent_session() {  # session directory, own record, own text
       _unsent_text="$content"
     else
       _unsent_read_text "$dir" "$id" "$role" "$sha" "$len"
-      case "$?" in 0) ;; 2) return 1 ;; *) _unsent_text="" ;; esac
+      case "$?" in
+        0) ;;
+        2) return 1 ;;
+        # Kept for a later run. Without turn ids on the server it cannot be sent
+        # after a later turn (U4), so there it is dropped below.
+        3) if _unsent_knows_ids; then continue; fi; _unsent_text="" ;;
+        *) _unsent_text="" ;;
+      esac
     fi
     if [ -z "$_unsent_text" ]; then
       # The client may not have written the row yet, and then the turn's own hook
@@ -297,6 +368,8 @@ _unsent_session() {  # session directory, own record, own text
     fi
 
     payload=$(printf '%s' "$_unsent_text" | ingest_payload "${dir##*/}" "$role" "$id" "$ts")
+    # Again, because a question to the server can have come first.
+    [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
     ingest_once "$payload"
     if [ "$_outcome" = "expired" ]; then
       if ingest_renew; then last="$prev"; continue; fi
@@ -308,6 +381,10 @@ _unsent_session() {  # session directory, own record, own text
     if [ "$_outcome" = "ok" ] &&
        [ "$(printf '%s' "$BRAINS_HTTP_BODY" | jq -r '.ok == true and .page_id != null' 2>/dev/null)" != "true" ]; then
       _outcome="unconfirmed"
+    fi
+    if [ "$_outcome:${BRAINS_HTTP_CODE:-}" = "rejected:403" ]; then
+      if _unsent_sign_in_works; then _outcome="error"; else _outcome="rejected"; fi
+      BRAINS_HTTP_CODE=403
     fi
 
     case "$_outcome" in
@@ -321,8 +398,10 @@ _unsent_session() {  # session directory, own record, own text
         else
           capture_log "$role" ok
         fi
-        [ -z "$suspect" ] || _unsent_passed "$suspect"
-        suspect="" ;;
+        while IFS= read -r f; do
+          [ -z "$f" ] || _unsent_passed "$f"
+        done <<<"$suspects"
+        suspects="" ;;
       unreachable|error|unconfirmed)
         capture_log "$role" "$_outcome"
         case "${BRAINS_HTTP_CODE:-}" in 408|425|429) return 1 ;; esac
@@ -337,10 +416,11 @@ _unsent_session() {  # session directory, own record, own text
             rm -f "$f" 2>/dev/null
             continue ;;
         esac
-        # One turn the server can never store must not hold back all others.
+        # Turns the server can never store must not hold back all others.
         # Without turn ids on the server it does: a turn cannot follow a later one (U4).
-        [ "$tries" -ge "$UNSENT_SKIP_TRIES" ] && [ -z "$suspect" ] && _unsent_knows_ids || return 1
-        suspect="$f" ;;
+        [ "$tries" -ge "$need" ] && _unsent_knows_ids || return 1
+        [ "$passed" -gt 0 ] || need=$((need * 2))
+        suspects="$suspects$f"$'\n' ;;
       *)
         capture_log "$role" "$_outcome"
         return 1 ;;
@@ -363,8 +443,22 @@ _unsent_passed() {  # record
   fi
 }
 
+# Is it time to try a closed session again? Its last turn has no later one that
+# shows it can never be stored, so after some tries each wait is twice the one
+# before, up to an hour. The time of the last try is the time of the file.
+_unsent_due() {  # first record
+  local id role sha ts fp tries rest
+  IFS=$'\t' read -r id role sha ts fp tries rest <"$1" 2>/dev/null
+  case "$tries" in ''|*[!0-9]*) return 0 ;; esac
+  tries=$((tries - UNSENT_SKIP_TRIES))
+  [ "$tries" -ge 0 ] || return 0
+  [ "$tries" -le 6 ] || tries=6
+  [ -n "$(find "$1" -mmin +"$((1 << tries))" 2>/dev/null)" ]
+}
+
 # Send this session's records, then those that other sessions left behind: a
-# session closed while the server was away has no later hook of its own.
+# session closed while the server was away has no later hook of its own. The lock
+# changes the time of a session's folder, so the one tried last goes to the end.
 unsent_send() {  # own record, own text
   local dir d
   dir="${1%/*}"
@@ -372,10 +466,12 @@ unsent_send() {  # own record, own text
   _unsent_fp=$(unsent_fingerprint)
   _unsent_stop_at=$((SECONDS + UNSENT_RUN_SECONDS))
   _unsent_lock "$dir" "$UNSENT_LOCK_TRIES" || return 0
+  _unsent_meet_account
   _unsent_session "$dir" "$1" "$2" || return 0
   unsent_unlock
-  for d in "$(unsent_dir)/s"/*; do
-    [ "$d" != "$dir" ] && _unsent_next "$d" "" || continue
+  while IFS= read -r d <&3; do
+    d="$(unsent_dir)/s/$d"
+    [ "$d" != "$dir" ] && _unsent_next "$d" "" && _unsent_due "$_unsent_file" || continue
     _unsent_lock "$d" 1 || continue
     if ! _unsent_session "$d" "" ""; then
       # A turn the server cannot store holds back its own session only.
@@ -386,7 +482,7 @@ unsent_send() {  # own record, own text
       esac
     fi
     unsent_unlock
-  done
+  done 3< <(ls -1tr "$(unsent_dir)/s" 2>/dev/null)
   return 0
 }
 

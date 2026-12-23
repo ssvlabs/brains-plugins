@@ -570,7 +570,7 @@ _brains_resolve_credential_impl() {
   BRAINS_CRED_STATE="indeterminate"      # I2: downgrade only on proof
   BRAINS_CRED_SOURCE=""; BRAINS_CRED_BINDING=""; BRAINS_CRED_ORIGIN=""
   BRAINS_CRED_LOCATOR=""; BRAINS_CRED_COUNT=0; BRAINS_CRED_TRUNCATED=0
-  BRAINS_CRED_SAW_ENTRIES=0
+  BRAINS_CRED_SAW_ENTRIES=0; BRAINS_CRED_UNREAD=0
   brains_cred_release
   _brains_budget_start
 
@@ -647,7 +647,7 @@ _brains_resolve_credential_impl() {
       # in — and "sign in" is the right remedy for it. An UNREADABLE store is
       # not, and must not be reported as absence.
       2) BRAINS_CRED_STATE="no-credential"; return 1 ;;
-      *) return 1 ;;
+      *) BRAINS_CRED_UNREAD=1; return 1 ;;
     esac
     meta=$(jq -r '(.mcpOAuth // {}) | to_entries[]
            | select((.value.accessToken // "") != "")
