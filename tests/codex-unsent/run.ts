@@ -20,7 +20,7 @@ const HOOK = join(PLUGIN, "hooks", "brains-codex-unsent.sh");
 {
   // The waits are for a real day; nothing else differs.
   let s = readFileSync(HOOK, "utf8");
-  for (const [a, b] of [["\nMIN_AGE=60 ", "\nMIN_AGE=1 "], ["\nMARGIN_SECONDS=30 ", "\nMARGIN_SECONDS=0 "], ["\nSLOT_SECONDS=600 ", "\nSLOT_SECONDS=${TEST_SLOT:-1} "], ["\nRUN_SECONDS=45\n", "\nRUN_SECONDS=8\n"], ["\nCALL_SECONDS=20\n", "\nCALL_SECONDS=3\n"]]) {
+  for (const [a, b] of [["\nMIN_AGE=60 ", "\nMIN_AGE=1 "], ["\nMARGIN_SECONDS=70 ", "\nMARGIN_SECONDS=0 "], ["\nSLOT_SECONDS=600 ", "\nSLOT_SECONDS=${TEST_SLOT:-1} "], ["\nRUN_SECONDS=45\n", "\nRUN_SECONDS=8\n"], ["\nCALL_SECONDS=20\n", "\nCALL_SECONDS=3\n"]]) {
     if (s.split(a).length !== 2) throw new Error(`${JSON.stringify(a)} moved; update this suite`);
     s = s.replace(a, b);
   }
@@ -36,19 +36,22 @@ mkdirSync(join(root, "bin"));
 const CAPTURE = (event: string) => `[hooks.state."brains@brains:hooks/codex-capture-hooks.json:${event}:0:0"]\n`;
 const ON = `${CAPTURE("user_prompt_submit")}trusted_hash = "sha256:a"\n\n${CAPTURE("stop")}trusted_hash = "sha256:b"\n`;
 
+let rigs = 0;
 class Rig {
   dir: string; brains = new Brains(); server: ReturnType<typeof Bun.serve>;
   status = 200;
   refuse: (args: any) => boolean = () => false;
+  slow: (args: any) => boolean = () => false;
   slot = 1; args = ["exec", "hello"];
   private stub: any;
   constructor(name: string) {
-    this.dir = join(root, name.replace(/\W+/g, "-").slice(0, 60));
+    this.dir = join(root, `${++rigs}-${name.replace(/\W+/g, "-").slice(0, 50)}`);
     for (const d of ["home", "state"]) mkdirSync(join(this.dir, d), { recursive: true });
     this.server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => {
       if (this.status !== 200) return new Response("", { status: this.status });
       const { signIn, args } = await req.json() as any;
       if (!signIn) return new Response("", { status: 401 });
+      if (this.slow(args)) await Bun.sleep(4_500);
       const answer = this.refuse(args) ? new Error("no") : this.brains.call(signIn, args);
       return Response.json({ content: [{ type: "text", text: String(answer) }], isError: answer instanceof Error });
     } });
@@ -80,7 +83,7 @@ class Rig {
     if (role === "user") this.write(session, { type: "task_started", turn_id: turn });
     this.write(session, { type: "message", role, content: [{ type: "text", text: how.shown ?? text }], internal_chat_message_metadata_passthrough: { turn_id: turn } });
     if (how.first) this.brains.call(this.stub.signIn, { session_id: session, role, content: text, client: "codex" });
-    return this.hook({ session_id: session, turn_id: turn, transcript_path: this.transcript(session),
+    return this.hook({ session_id: session, turn_id: turn, cwd: this.dir, transcript_path: this.transcript(session),
       ...(role === "user" ? { hook_event_name: "UserPromptSubmit", prompt: text } : { hook_event_name: "Stop", last_assistant_message: text }), ...how.event });
   }
   /** A later turn of another session, which makes the hook send. It is never sent itself. */
@@ -176,6 +179,22 @@ for (const [why, config] of [
   await r.turn("s1", "t1", "user", "one"); await Bun.sleep(1_100); await r.turn("s1", "t2", "user", "two");
   eq([r.files(), r.starts()], [[], 0]);
 });
+test("switching capture off deletes the records, and switching it on brings none back", async (r) => {
+  r.status = 503; await r.turn("s1", "t1", "user", "one"); eq(r.kept().length, 1);
+  r.config(ON.replace(CAPTURE("stop"), `${CAPTURE("stop")}enabled = false\n`));
+  await r.turn("s1", "t2", "user", "two"); eq(r.kept(), []);
+  r.config(ON); r.status = 200; await r.turn("s1", "t3", "user", "three"); await r.later();
+  eq(r.brains.of("alice"), ["three"]);
+});
+test("turns that the server always refuses do not hold back the turns behind them", async (r) => {
+  r.refuse = (a) => a.content.startsWith("bad");
+  r.status = 503;
+  for (let i = 0; i < 6; i++) await r.turn("s1", `b${i}`, "user", `bad ${i}`);
+  await r.turn("s1", "last-turn", "user", "good");
+  await Bun.sleep(1_100); await r.idle(); r.status = 200;
+  await r.later(); await r.later(); await r.later();
+  eq(r.brains.of("alice"), ["good"]);
+});
 for (const [why, change] of [["off", { enabled: false }], ["not trusted", { trust: "modified" }]] as const)
   test(`the records are deleted when Codex says that capture is ${why}`, async (r) => {
     r.set(change);
@@ -213,7 +232,7 @@ test("texts that are hard to carry", async (r) => {
 test("other forms of the session file", async (r) => {
   r.write("s1", { type: "task_started", turn_id: "t1" }, { type: "user_message", message: "one" }, { type: "agent_message", message: "two" });
   r.write("s2", { type: "task_started", turn_id: "t2" }, { type: "item_completed", turn_id: "t2", item: { type: "UserMessage", content: [{ type: "text", text: "thr" }, { type: "text", text: "ee" }] } }, { type: "task_complete", turn_id: "t2", last_agent_message: "four" });
-  const go = (s: string, t: string, event: object) => r.hook({ session_id: s, turn_id: t, transcript_path: r.transcript(s), ...event });
+  const go = (s: string, t: string, event: object) => r.hook({ session_id: s, turn_id: t, cwd: r.dir, transcript_path: r.transcript(s), ...event });
   await go("s1", "t1", { hook_event_name: "UserPromptSubmit", prompt: "one" }); await go("s1", "t1", { hook_event_name: "Stop", last_assistant_message: "two" });
   await go("s2", "t2", { hook_event_name: "UserPromptSubmit", prompt: "three" }); await go("s2", "t2", { hook_event_name: "Stop", last_assistant_message: "four" });
   await r.later();
@@ -238,7 +257,9 @@ test("a turn that always fails does not hold back the others, and goes in the en
 test("a server that does not know the turn id stores nothing, and the turns stay", async (r) => {
   r.brains.knowsIds = false;
   await r.turn("s1", "t1", "user", "one"); await r.later();
-  eq([r.brains.stored, r.kept().length], [[], 1]);
+  eq([r.brains.stored, r.kept()[0]?.[0]], [[], "0"]);
+  r.brains.knowsIds = true; await r.later();
+  eq(r.brains.of("alice"), ["one"]);
 });
 test("a record of a week ago is dropped", async (r) => {
   r.status = 503; await r.turn("s1", "t1", "user", "one");
@@ -258,10 +279,50 @@ for (const method of ["initialize", "mcpServer/tool/call"])
     eq(r.kept().length, 2);
   });
 test("the sender starts in / and switches the user's other servers and plugins off", async (r) => {
-  r.config(`${ON}[mcp_servers.other]\ncommand = "a-secret"\n[mcp_servers.other.env]\nTOKEN = "a-secret"\n[mcp_servers."with space"]\n[mcp_servers.brains]\n[plugins."brains@brains"]\n[plugins."x@y"]\n`);
+  const server = { command: "x", env: { TOKEN: "a-secret" }, enabled: true };
+  r.set({ config: { mcp_servers: { other: server, "with space": server, brains: server }, plugins: { "brains@brains": { enabled: true }, "x@y": { enabled: true } } } });
   await r.turn("s1", "t1", "user", "one"); await r.later();
   eq(/^start \d+ (.*)$/m.exec(r.stubLog())![1], "/");
-  eq(JSON.parse(/thread\/start (.*)/.exec(r.stubLog())![1]), { cwd: "/", ephemeral: true, config: { mcp_servers: { other: { enabled: false }, "with space": { enabled: false } }, plugins: { "x@y": { enabled: false } }, features: { apps: false } } });
+  eq(JSON.parse(/thread\/start (.*)/.exec(r.stubLog())![1]), { cwd: "/", ephemeral: true, sandbox: "read-only", config: { mcp_servers: { other: { enabled: false }, "with space": { enabled: false } }, plugins: { "x@y": { enabled: false } }, features: { apps: false } } });
+});
+for (const [why, brains] of [["another account", { http_headers: { Authorization: "a-secret" } }], ["brains switched off", { enabled: false }]] as const)
+  test(`a turn from a project with ${why} is dropped, and the others go`, async (r) => {
+    const project = join(r.dir, "project"); mkdirSync(project);
+    r.set({ projects: { [project]: { mcp_servers: { brains } } } });
+    await r.turn("s1", "turn-1", "user", "in the project", { event: { cwd: project } });
+    r.write("s2", { cwd: project });   // a session that started in the project
+    writeFileSync(r.transcript("s2"), readFileSync(r.transcript("s2"), "utf8").replace('"type":"x"', '"type":"session_meta"'));
+    await r.turn("s2", "turn-2", "user", "started in the project");
+    await r.turn("s3", "turn-3", "user", "in a folder that is gone", { event: { cwd: join(r.dir, "gone") } });
+    await r.turn("s4", "turn-4", "user", "outside");
+    await r.later(); await r.later();
+    eq([r.brains.stored.map((t) => t.content), r.kept()], [["outside"], []]);
+  });
+for (const [where, setting, kept] of [
+  ["user", `[mcp_servers.brains]\nurl = "x"\n`, 0], ["project", `[mcp_servers.brains]\nurl = "x"\n`, 0],
+  ["user", `[plugins."brains@brains".mcp_servers.brains]\nenabled = false\n`, 0], ["project", `mcp_servers.'brains'.enabled = false\n`, 0],
+  ["project", `[mcp_servers]\nbrains = { url = "x" }\n`, 0], ["project", `mcp_servers = { brains = { url = "x" } }\n`, 0],
+  ["user", `[plugins."brains@brains".mcp_servers.brains.tools.search]\napproval_mode = "approve"\n`, 1],
+  ["project", `[mcp_servers.other]\ncommand = "/home/x/brains/run"\n# mcp_servers.brains\n[features]\nx = true\n`, 1],
+] as const) test(`${kept ? "a" : "no"} record with this ${where} setting: ${setting.replaceAll("\n", " ")}`, async (r) => {
+  const cwd = join(r.dir, "p", "sub"); mkdirSync(cwd, { recursive: true });
+  if (where === "user") r.config(`${ON}${setting}`);
+  else { mkdirSync(join(r.dir, "p", ".codex")); writeFileSync(join(r.dir, "p", ".codex", "config.toml"), setting); }
+  await r.turn("s1", "turn-1", "user", "one", { event: { cwd } });
+  eq(r.kept().length, kept);
+});
+test("a call without an answer does not hold back the turns behind it", async (r) => {
+  r.slow = (a) => a.content === "slow";
+  await r.turn("s1", "turn-1", "user", "slow"); await r.turn("s1", "turn-2", "user", "good");
+  await r.later();
+  eq(r.brains.of("alice").includes("good"), true, r.log());
+});
+test("the turns keep their order after the server was away", async (r) => {
+  r.status = 503;
+  const all = Array.from({ length: 7 }, (_, i) => `text ${i}`);
+  for (const [i, t] of all.entries()) await r.turn("s1", `turn-${i}`, "user", t);
+  await r.later(); r.status = 200; await r.later(); await r.later();
+  eq(r.brains.of("alice"), all);
 });
 test("a link in place of the folder is not followed", async (r) => {
   const elsewhere = join(r.dir, "elsewhere"); mkdirSync(elsewhere);
@@ -278,8 +339,9 @@ await Promise.all(Array.from({ length: Number(process.env.BRAINS_TEST_JOBS ?? 4)
   for (let c; (c = queue.shift()); ) {
     const r = new Rig(c[0]);
     try { await c[1](r); console.log(`PASS ${c[0]}`); }
-    catch (e) { failed++; console.log(`FAIL ${c[0]}: ${(e as Error).message}\n${r.log()}`); }
+    catch (e) { failed++; console.log(`  FAIL  ${c[0]} — ${(e as Error).message}\n${r.log()}`); }
     r.server.stop(true);
+    if (failed && process.env.BRAINS_FAIL_FAST === "1") queue.length = 0;
   }
 }));
 rmSync(root, { recursive: true, force: true });

@@ -18,6 +18,13 @@ if (process.argv[2] !== "app-server") {
 note(`start ${process.pid} ${process.cwd()}`);
 let rest = "";
 const say = (o: unknown) => process.stdout.write(`${JSON.stringify(o)}\n`);
+async function toolCall(m: any, s: any) {
+  const p = m.params;
+  if (p.server !== "brains" || p.tool !== "ingest_chat_turn" || p.threadId !== "thread-1") throw new Error("wrong call");
+  const r = await fetch(`${s.url}/call`, { method: "POST", body: JSON.stringify({ signIn: s.signIn, args: p.arguments }) }).catch(() => undefined);
+  if (!r?.ok) say({ id: m.id, error: { code: -32603, message: "failed to get client" } });
+  else say({ id: m.id, result: await r.json() });
+}
 for await (const chunk of Bun.stdin.stream()) {
   rest += Buffer.from(chunk).toString("latin1");
   for (let n; (n = rest.indexOf("\n")) >= 0; ) {
@@ -31,13 +38,10 @@ for await (const chunk of Bun.stdin.stream()) {
     if (m.method === "hooks/list") {
       const hook = (event: string) => ({ key: `brains@brains:hooks/codex-capture-hooks.json:${event}:0:0`, enabled: s.enabled ?? true, trustStatus: s.trust ?? "trusted" });
       say({ id: m.id, result: { data: [{ hooks: [hook("user_prompt_submit"), hook("stop")] }] } });
-    } else if (m.method === "thread/start") say({ id: m.id, result: { thread: { id: "thread-1" } } });
+    } else if (m.method === "config/read") say({ id: m.id, result: { config: s.projects?.[m.params.cwd] ?? s.config ?? { mcp_servers: null, plugins: {} } } });
+    else if (m.method === "thread/start") say({ id: m.id, result: { thread: { id: "thread-1" } } });
     else if (m.method === "mcpServer/tool/call") {
-      const p = m.params;
-      if (p.server !== "brains" || p.tool !== "ingest_chat_turn" || p.threadId !== "thread-1") throw new Error("wrong call");
-      const r = await fetch(`${s.url}/call`, { method: "POST", body: JSON.stringify({ signIn: s.signIn, args: p.arguments }) }).catch(() => undefined);
-      if (!r?.ok) say({ id: m.id, error: { code: -32603, message: "failed to get client" } });
-      else say({ id: m.id, result: await r.json() });
+      void toolCall(m, s);   // Codex reads the next request during a call
     } else say({ id: m.id, result: {} });
   }
 }

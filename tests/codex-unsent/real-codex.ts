@@ -14,8 +14,8 @@ import { Brains } from "./server.ts";
 const CODEX = Bun.which("codex");
 if (!CODEX) { console.log("skipped: codex is not on PATH"); process.exit(0); }
 const root = realpathSync(mkdtempSync(join(tmpdir(), "brains real codex-")));   // with a space, on purpose
-const home = join(root, "home"), work = join(root, "work"), market = join(root, "market");
-for (const d of [home, work]) mkdirSync(d, { recursive: true });
+const home = join(root, "home"), work = join(root, "work"), market = join(root, "market"), project = join(root, "project");
+for (const d of [home, work, join(project, ".codex")]) mkdirSync(d, { recursive: true });
 cpSync(resolve(import.meta.dir, "..", ".."), market, { recursive: true, filter: (p) => !/\/(\.git|node_modules)$/.test(p) });
 
 const brains = new Brains();
@@ -63,8 +63,8 @@ const signIn = (token: string, account: string, minutesAgo = 60) => {
   writeFileSync(file, JSON.stringify(d));
 };
 // Not spawnSync: that would also stop the server above.
-const run = async (args: string[]) => {
-  const p = Bun.spawn([CODEX, ...args], { cwd: work, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+const run = async (args: string[], cwd = work) => {
+  const p = Bun.spawn([CODEX, ...args], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   if (code !== 0) throw new Error(`codex ${args.join(" ")}: ${err} ${out}`);
 };
@@ -89,12 +89,12 @@ async function hooks(trust: boolean) {
 writeFileSync(join(home, "config.toml"), `model = "fake"\nmodel_provider = "fake"\nmcp_oauth_credentials_store = "file"\ncli_auth_credentials_store = "file"
 [analytics]\nenabled = false\n[model_providers.fake]\nname = "fake"\nbase_url = "${url}/v1"\nwire_api = "responses"
 [mcp_servers.other]\ncommand = "/bin/sh"\nargs = ["-c", 'ps -o args= -p $PPID >>"${join(root, "other-started")}"']
-[plugins."dummy@market"]\nenabled = true\n`);
+[plugins."dummy@market"]\nenabled = true\n[projects."${project}"]\ntrust_level = "trusted"\n`);
 // The waits are for a real day; here a turn is old enough at once, and each hook may send.
 {
   const file = join(market, "plugins/brains/hooks/brains-codex-unsent.sh");
   let s = readFileSync(file, "utf8");
-  for (const [a, b] of [["\nSLOT_SECONDS=600 ", "\nSLOT_SECONDS=1 "], ["\nMIN_AGE=60 ", "\nMIN_AGE=1 "], ["\nMARGIN_SECONDS=30 ", "\nMARGIN_SECONDS=0 "]]) {
+  for (const [a, b] of [["\nSLOT_SECONDS=600 ", "\nSLOT_SECONDS=1 "], ["\nMIN_AGE=60 ", "\nMIN_AGE=1 "], ["\nMARGIN_SECONDS=70 ", "\nMARGIN_SECONDS=0 "]]) {
     if (s.split(a).length !== 2) throw new Error(`${a.trim()} moved; update this suite`);
     s = s.replace(a, b);
   }
@@ -114,7 +114,7 @@ const check = (name: string, got: unknown, want: unknown) => {
   if (!ok) failed++;
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}`}`);
 };
-const say = (word: string) => run(["exec", "--skip-git-repo-check", `say ${word}`]);
+const say = (word: string, cwd = work) => run(["exec", "--skip-git-repo-check", `say ${word}`], cwd);
 const data = () => { const d = join(home, "plugins/data"); return existsSync(d) ? readdirSync(d).map((n) => join(d, n)) : []; };
 const kept = () => data().flatMap((d) => existsSync(join(d, "unsent-codex")) ? readdirSync(join(d, "unsent-codex")).filter((n) => /^\d-/.test(n)) : []);
 const log = () => data().map((d) => { try { return readFileSync(join(d, "brains.log"), "utf8"); } catch { return ""; } }).join("");
@@ -151,6 +151,12 @@ try {
   check("two sessions at the same time: each turn is stored once", count(brains.of("alice")), turns([...words, "eta", "theta", "iota", "kappa", "lambda"]));
   check("two sessions stay two sessions", new Set(brains.stored.filter((t) => /iota|kappa/.test(t.content)).map((t) => t.session)).size, 2);
 
+  // The sign-in is in the project's config, as another account.
+  accounts = { ...accounts, carol: { account: "carol", since: Date.now() - 3_600_000 } };
+  writeFileSync(join(project, ".codex/config.toml"), `[mcp_servers.brains]\nurl = "${url}/mcp"\nhttp_headers = { Authorization = "Bearer carol" }\n`);
+  await say("rho", project); await later("sigma");
+  check("a project's own account gets its turn once, and the other account never", [count(brains.of("carol")), brains.of("alice").filter((t) => /rho/.test(t))], [turns(["rho"]), []]);
+
   mode = "down"; await say("mu"); mode = "ok";
   signIn("two", "bob", 0); await install();
   await later("nu");
@@ -163,6 +169,7 @@ try {
 
   const starters = existsSync(join(root, "other-started")) ? readFileSync(join(root, "other-started"), "utf8") : "";
   check("another MCP server is started by the sessions, not by the sender", [/ exec /.test(starters), /app-server/.test(starters)], [true, false]);
+  check("the sender trusts no folder", readFileSync(join(home, "config.toml"), "utf8").includes('[projects."/"]'), false);
   const files = data().flatMap((d) => existsSync(join(d, "unsent-codex")) ? readdirSync(join(d, "unsent-codex")) : []);
   check("no pipe or half-written record stays", files.filter((n) => /pipes|new/.test(n)), []);
   if (failed) console.log(log(), kept());

@@ -8,8 +8,9 @@
 # goes through `codex app-server`, so Codex uses its own sign-in for it.
 #
 #   unsent-codex/<tries>-<ms>-<pid>   one turn: turn id, session, role, hash, length,
-#                                     time, start of the Codex process, transcript
+#                                     time, start of the Codex process, folder, transcript
 #   unsent-codex/.run-<n>             a send was started in this ten-minute slot
+#   unsent-codex/.skip                where the next send goes on, after one that stored nothing
 #
 # FOUR INVARIANTS:
 #
@@ -17,8 +18,11 @@
 #       Directories are 700 and files are 600.
 #   C2. A turn is recorded only while both capture hooks are trusted and on, and the
 #       sender asks Codex for that again. When they are off, the records are deleted.
-#   C3. The server stores a turn only when the sign-in is older than the Codex process
-#       that made the turn. A newer sign-in can be another account's.
+#   C3. A turn goes only to the account that made it. The server stores it only when the
+#       sign-in is older than the Codex process that made it, because a newer one can be
+#       another account's. A turn is not recorded while a setting of the user or of the
+#       project changes the brains server, and the sender drops a turn from a folder where
+#       Codex uses other brains settings.
 #   C4. Nothing here delays the turn or prints: the send runs in the background.
 set -u
 
@@ -27,7 +31,7 @@ SLOT_SECONDS=600    # one send in this time
 MIN_AGE=60          # the first request of a younger turn can still be in progress
 RUN_SECONDS=45
 CALL_SECONDS=20
-MARGIN_SECONDS=30   # longer than one call, so a sign-in during it is never the older one
+MARGIN_SECONDS=70   # longer than one send, so a sign-in during it is never the older one
 MAX_TRIES=9         # one digit, because the name sorts by it
 CAPTURE_KEY="hooks/codex-capture-hooks.json"
 CONFIG="${CODEX_HOME:-$HOME/.codex}/config.toml"
@@ -59,15 +63,28 @@ capture_on() {
     END { exit !(trusted[1] && trusted[2] && !off) }' "$CONFIG" 2>/dev/null
 }
 
-# The parameters of a thread that starts no other MCP server and no other plugin of the
-# user. Only the names of the sections are read, because the values can hold secrets.
-only_brains() {
-  LC_ALL=C sed -nE 's/^[[:space:]]*\[(mcp_servers|plugins)\.("[^"]+"|[A-Za-z0-9_-]+)[].].*/\1 \2/p' "$CONFIG" 2>/dev/null |
-    jq -Rnc --arg me "$PLUGIN" '
-      reduce (inputs | capture("^(?<t>[^ ]+) \"?(?<n>[^\"]+)")
-              | select(.n != (if .t == "plugins" then $me else "brains" end))) as $x ({};
-        .[$x.t][$x.n].enabled = false)
-      | {cwd: "/", ephemeral: true, config: (. + {features: {apps: false}})}' 2>/dev/null
+# True when a config file changes the brains server, for example to another account or to
+# off. The approval settings of single tools do not count.
+changes_brains() {  # config file
+  [ -r "$1" ] || return 0
+  LC_ALL=C awk '
+    /^[ \t]*#/ { next }
+    /^[ \t]*\[/ { at = $0; key = "" }
+    !/^[ \t]*\[/ { key = $0; if (key !~ /^[^=]*mcp_servers[ \t"\047]*=/) sub(/=.*/, "", key) }
+    { path = at " " key }
+    path ~ /mcp_servers.*brains/ && path !~ /brains["\047 \t]*\.[ \t]*tools/ { found = 1 }
+    END { exit !found }' "$1" 2>/dev/null
+}
+
+project_changes_brains() {  # folder of the turn
+  local dir
+  dir="$1"
+  while :; do
+    [ -e "$dir/.codex/config.toml" ] && [ ! "$dir/.codex/config.toml" -ef "$CONFIG" ] &&
+      changes_brains "$dir/.codex/config.toml" && return 0
+    [ -n "$dir" ] || return 1
+    dir="${dir%/*}"
+  done
 }
 
 # The Codex process that runs this hook. Sets CODEX_BIN and CODEX_SECONDS, its age.
@@ -100,20 +117,22 @@ private_dir() {
 }
 
 record() {  # hook input; the text stays out of every argument list
-  local role fields turn session file len sha ms
+  local role fields turn session cwd file len sha ms
   fields=$(printf '%s' "$1" | jq -r "$_UNSENT_NORM"'
     (if .hook_event_name == "UserPromptSubmit" then ["user", .prompt] else ["assistant", .last_assistant_message] end) as [$role, $text]
     | select(.agent_id == null and ($text | type) == "string" and ($text | norm | length) > 0)
-    | [.turn_id, .session_id, .transcript_path] | select(all(.[]; type == "string" and test("[\\t\\n\\r]") == false))
+    | [.turn_id, .session_id, .cwd, .transcript_path] | select(all(.[]; type == "string" and test("^[^\\t\\n\\r]+$")))
     | . + [$role, ($text | norm | length), (now * 1000 | floor)] | @tsv' 2>/dev/null)
   [ -n "$fields" ] || return 1
-  IFS=$'\t' read -r turn session file role len ms <<<"$fields"
+  IFS=$'\t' read -r turn session cwd file role len ms <<<"$fields"
   case "$turn$session" in *[!A-Za-z0-9-]*) return 1 ;; esac
+  case "$cwd" in /*) ;; *) return 1 ;; esac
+  ! project_changes_brains "$cwd" && ! changes_brains "$CONFIG" || return 1
   sha=$(printf '%s' "$1" | jq -j "$_UNSENT_NORM"'(if .hook_event_name == "UserPromptSubmit" then .prompt else .last_assistant_message end) | norm' 2>/dev/null | _unsent_sha)
   [ -n "$sha" ] && private_dir || return 1
   ( umask 077
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$turn" "$session" "$role" "$sha" "$len" \
-      "$((ms / 1000))" "$((ms / 1000 - CODEX_SECONDS))" "$file" >"$DIR/.new.$$" &&
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$turn" "$session" "$role" "$sha" "$len" \
+      "$((ms / 1000))" "$((ms / 1000 - CODEX_SECONDS))" "$cwd" "$file" >"$DIR/.new.$$" &&
       mv -f "$DIR/.new.$$" "$DIR/0-$ms-$$" ) 2>/dev/null
 }
 
@@ -181,8 +200,34 @@ call() {  # method; params on stdin
   return 1
 }
 
+# Sets BRAINS_AT to a hash of the brains settings that Codex uses in a folder. ANSWER
+# keeps the whole config.
+brains_at() {  # folder
+  BRAINS_AT=""
+  call config/read < <(printf '%s' "$1" | jq -Rsc '{cwd: .}') || return 1
+  BRAINS_AT=$(printf '%s' "$ANSWER" | jq -ce --arg me "$PLUGIN" '.result.config | objects
+    | [.mcp_servers.brains, .plugins[$me], .mcp_oauth_credentials_store]
+    | del(.[0].tools?, .[1].mcp_servers?.brains?.tools?)' 2>/dev/null | _unsent_sha)
+  [ -n "$BRAINS_AT" ]
+}
+
+# Compares the brains settings of a turn with the sender's, and asks once for each folder.
+# Returns 1 when they differ or the folder is gone, and 2 when Codex does not answer.
+own_brains() {  # folder of the turn, transcript
+  local dir start
+  start=$(head -n 1 "$2" 2>/dev/null | jq -r 'select(.type == "session_meta") | .payload.cwd // empty' 2>/dev/null)
+  for dir in "$1" "${start:-$1}"; do
+    case "$KNOWN_SAME" in *"|$dir|"*) continue ;; esac
+    [ -d "$dir" ] || return 1
+    brains_at "$dir" || return 2
+    [ "$BRAINS_AT" = "$MY_BRAINS" ] || return 1
+    KNOWN_SAME="$KNOWN_SAME|$dir|"
+  done
+}
+
 send_all() {  # directory for the pipes
-  local thread f turn session role sha len at since file now stored failed streak sent refused
+  local params f files i left failed streak sent refused other skip
+  KNOWN_SAME=""
   mkfifo "$1/in" "$1/out" 2>/dev/null || return 1
   # In /, so that no project's settings apply.
   ( cd / && exec "$CODEX_BIN" app-server <"$1/in" >"$1/out" 2>/dev/null ) &
@@ -203,36 +248,74 @@ send_all() {  # directory for the pipes
     off) rm -f "$DIR"/[0-9]-[0-9]*; log "capture is off: the unsent turns were deleted"; return 0 ;;
     *) return 1 ;;
   esac
-  call thread/start < <(only_brains) || return 1
-  thread=$(printf '%s' "$ANSWER" | jq -r '.result.thread.id // empty' 2>/dev/null)
-  [ -n "$thread" ] || return 1
+  # A thread that starts no other MCP server and no other plugin of the user. Codex gives
+  # its own reading of the config, which can hold secrets: only the names are kept. With
+  # a sandbox that can write, older Codex versions save "/" as a trusted project.
+  brains_at / || return 1
+  MY_BRAINS="$BRAINS_AT"
+  params=$(printf '%s' "$ANSWER" | jq -c --arg me "$PLUGIN" '.result.config | objects
+    | def off(keep): (. // {}) | with_entries(select(.key != keep) | .value = {enabled: false});
+      {cwd: "/", ephemeral: true, sandbox: "read-only", config: {
+        mcp_servers: (.mcp_servers | off("brains")), plugins: (.plugins | off($me)), features: {apps: false}}}' 2>/dev/null)
+  ANSWER=""
+  [ -n "$params" ] || return 1
+  call thread/start < <(printf '%s' "$params") || return 1
+  THREAD=$(printf '%s' "$ANSWER" | jq -r '.result.thread.id // empty' 2>/dev/null)
+  [ -n "$THREAD" ] || return 1
 
-  sent=0; refused=0; streak=0; failed=""
-  for f in "$DIR"/[0-9]-[0-9]*; do
-    [ "$SECONDS" -lt "$RUN_SECONDS" ] && [ "$streak" -lt 5 ] || break
-    [ -f "$f" ] && [ ! -L "$f" ] || continue
-    IFS=$'\t' read -r turn session role sha len at since file <"$f"
-    now=$(date +%s)
-    case "$at$since$len" in ''|*[!0-9]*) rm -f "$f"; continue ;; esac
-    [ "$at" -le $((now - MIN_AGE)) ] || continue
-    if ! read_text "$turn" "$role" "$sha" "$len" "$file"; then failed="$failed ${f##*/}"; continue; fi
-    call mcpServer/tool/call < <(printf '%s' "$TEXT" | jq -c --arg t "$thread" --arg s "$session" --arg r "$role" --arg id "$turn:$role:$sha" \
-      --argjson age "$((now - at))" --argjson client "$((now - since + MARGIN_SECONDS))" \
-      '{threadId: $t, server: "brains", tool: "ingest_chat_turn", arguments:
-        {session_id: $s, role: $r, content: ., client: "codex", turn_id: $id, age_seconds: $age, client_age_seconds: $client}}' 2>/dev/null) || break
-    stored=$(printf '%s' "$ANSWER" | jq -r 'select(.result.isError != true) | .result.content[0].text | fromjson | .stored' 2>/dev/null)
-    case "$stored" in
-      true) rm -f "$f"; sent=$((sent + 1)); streak=0 ;;
-      false) rm -f "$f"; refused=$((refused + 1)); streak=0 ;;
-      *) failed="$failed ${f##*/}"; streak=$((streak + 1)) ;;
+  sent=0; refused=0; other=0; streak=0; failed=""
+  # After a run in which nothing was stored, the first turn is a probe. When it fails
+  # again, go on behind the turns that the last run tried.
+  skip=$(cat "$DIR/.skip" 2>/dev/null); rm -f "$DIR/.skip"
+  case "$skip" in ''|*[!0-9]*) skip=0 ;; esac
+  files=("$DIR"/[0-9]-[0-9]*)
+  [ "$skip" -lt "${#files[@]}" ] || skip=0
+  i=0; left=${#files[@]}
+  while [ "$left" -gt 0 ] && [ "$SECONDS" -lt "$RUN_SECONDS" ] && [ "$streak" -lt 5 ]; do
+    f="${files[$i]}"
+    try_turn "$f"
+    case "$?" in
+      0) rm -f "$f"; sent=$((sent + 1)); streak=0 ;;
+      1) rm -f "$f"; refused=$((refused + 1)); streak=0 ;;
+      2) rm -f "$f"; other=$((other + 1)) ;;
+      3) failed="$failed ${f##*/}"; streak=$((streak + 1))
+         [ "$i" -gt 0 ] || [ "$skip" -eq 0 ] || i=$((skip - 1)) ;;
+      *) ;;   # too young
     esac
+    i=$(((i + 1) % ${#files[@]})); left=$((left - 1))
   done
   # A turn that fails while others are stored goes behind them, and in the end it goes.
+  # When nothing was stored, the server can be away, and that costs no try.
   if [ $((sent + refused)) -gt 0 ]; then
     for f in $failed; do retry_later "$f"; done   # names have no spaces
+  elif [ -n "$failed" ]; then
+    ( umask 077; printf '%s' "$i" >"$DIR/.skip" ) 2>/dev/null
   fi
   set -- "$DIR"/[0-9]-[0-9]*; [ -f "$1" ] || shift
-  log "sent again: $sent confirmed, $refused with a newer sign-in were dropped, $# left"
+  log "sent again: $sent confirmed, $refused refused by the server, $other from a folder with other settings, $# left"
+}
+
+# 0 stored, 1 refused by the server, 2 not a turn of this sign-in or not readable,
+# 3 failed, 4 too young.
+try_turn() {  # record; uses THREAD
+  local turn session role sha len at since cwd file now
+  [ -f "$1" ] && [ ! -L "$1" ] || return 4
+  IFS=$'\t' read -r turn session role sha len at since cwd file <"$1"
+  now=$(date +%s)
+  case "$at$since$len" in ''|*[!0-9]*) return 2 ;; esac
+  [ "$at" -le $((now - MIN_AGE)) ] || return 4
+  own_brains "$cwd" "$file"
+  case "$?" in 1) return 2 ;; 2) return 3 ;; esac
+  read_text "$turn" "$role" "$sha" "$len" "$file" || return 3
+  call mcpServer/tool/call < <(printf '%s' "$TEXT" | jq -c --arg t "$THREAD" --arg s "$session" --arg r "$role" --arg id "$turn:$role:$sha" \
+    --argjson age "$((now - at))" --argjson client "$((now - since + MARGIN_SECONDS))" \
+    '{threadId: $t, server: "brains", tool: "ingest_chat_turn", arguments:
+      {session_id: $s, role: $r, content: ., client: "codex", turn_id: $id, age_seconds: $age, client_age_seconds: $client}}' 2>/dev/null) || return 3
+  case "$(printf '%s' "$ANSWER" | jq -r 'select(.result.isError != true) | .result.content[0].text | fromjson | .stored' 2>/dev/null)" in
+    true) return 0 ;;
+    false) return 1 ;;
+  esac
+  return 3
 }
 
 retry_later() {  # record name
@@ -254,7 +337,11 @@ send_in_background() {
 
 INPUT=$(cat)
 PLUGIN=$(plugin_id)
-capture_on "$PLUGIN" && find_codex || exit 0
+if ! capture_on "$PLUGIN"; then
+  [ -L "$DIR" ] || rm -f "$DIR"/[0-9]-[0-9]*
+  exit 0
+fi
+find_codex || exit 0
 record "$INPUT"
 if private_dir && send_due; then
   # Its own process group: Codex stops the group of a hook when the hook ends.
