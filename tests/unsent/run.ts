@@ -413,21 +413,25 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     await r.turn("s", 0);
     await r.down(); await r.turn("s", 1); await r.turn("s", 2); r.up();
     for (const f of r.records()) r.edit(f, 5, "500");
-    r.limits({ UNSENT_RUN_SECONDS: 15, UNSENT_SHORT_SECONDS: 1 });
     r.answer = (b) => (/^(question|answer) [12]$/.test(b.content) ? "stall" : "ok");
-    await r.user("s", "question 3"); await r.idle();
-    r.same("the later turn", r.texts("s"), [...pair(0), "question 3"]);
+    for (const n of [3, 4]) await r.turn("s", n);
+    r.same("the later turns", r.texts("s"), pair(0, 3, 4));
   },
-  "a good turn that needs more time than the short limit is not given up": async (r) => {
+  "a good turn behind four that always fail in a closed session is soon sent": async (r) => {
     await r.turn("s", 0);
-    await r.down(); await r.turn("s", 1); r.up();
-    for (const f of r.records()) { r.edit(f, 5, "20"); r.edit(f, 6, "9"); }
-    r.limits({ UNSENT_SHORT_SECONDS: 1 });
-    r.answer = (b) => (b.content === "question 1" ? 500 : b.content === "answer 1" ? "slow" : "ok");
-    await r.user("s", "question 2"); await r.idle();
-    r.same("only the first is given up", r.records().length, 1);
-    await r.user("s", "question 3"); await r.idle();
-    r.same("the good turn is stored", r.texts("s").includes("answer 1"), true);
+    await r.down();
+    for (const n of [1, 2, 3, 4, 5]) { await r.user("closed", `question ${n}`); await r.idle(); }
+    r.up();
+    for (const f of r.records().sort().slice(0, 4)) r.edit(f, 5, "5");
+    r.answer = (b) => (/^question [1-4]$/.test(b.content) ? 500 : "ok");
+    const args = join(r.dir, "args"), env = r.before("curl", `echo "$*" >>"${args}"`);
+    for (let n = 1; n <= 5; n++) {
+      for (const f of r.records()) utimesSync(f, Date.now() / 1000 - 7200, Date.now() / 1000 - 7200);
+      await r.user("s", `later ${n}`, { env }); await r.idle();
+    }
+    r.same("stored", r.texts("closed"), ["question 5"]);
+    r.check("two failures at most in each run", r.requests.filter((q) => q.answer === 500).length <= 10, r.requests.length);
+    r.check("each turn gets the full time", !/--max-time 5 /.test(readFileSync(args, "utf8")), readFileSync(args, "utf8"));
   },
   "a turn that gets 403 is given up when the sign-in itself is good": async (r) => {
     await r.down(); await r.turn("closed", 0); r.up();
@@ -479,13 +483,30 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     const dead = spawnSync("sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout;
     writeFileSync(r.lock("s"), dead);
     // The first hook that removes the old lock is slow to do so.
-    const env = r.before("rm", `case "$*" in *.lock) mkdir "${r.dir}/first" 2>/dev/null && sleep 3 ;; esac`);
+    const env = r.before("rm", `case "$*" in */unsent/*/.lock) mkdir "${r.dir}/first" 2>/dev/null && sleep 3 ;; esac`);
     r.answer = () => "slow";
     const { prompt_id } = await r.user("s", "question 1", { env });
     await r.reply("s", prompt_id, "answer 1", { env });
     await r.idle();
     r.check("the old lock was removed slowly", existsSync(join(r.dir, "first")));
     r.same("no overlap", r.overlaps, 0);
+    r.same("once and in order", r.texts("s"), pair(0, 1));
+  },
+  "a hook that slept while it removed a dead lock does not remove a live one": async (r) => {
+    await r.turn("s", 0);
+    const dead = spawnSync("sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout, lock = r.lock("s"), first = join(r.dir, "first");
+    writeFileSync(lock, dead);
+    const env = r.before("rm", `case "$*" in */unsent/*/.lock) mkdir "${first}" 2>/dev/null && { n=0; while [ ! -e "${first}/go" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done; [ "$(cat "${lock}")" = "${dead.trim()}" ] || : >"${first}/live"; } ;; esac`);
+    const { prompt_id } = await r.user("s", "question 1", { env });
+    for (let i = 0; i < 400 && !existsSync(first); i++) await sleep(25);
+    r.check("the hook sleeps", existsSync(`${lock}.take`));
+    utimesSync(`${lock}.take`, Date.now() / 1000 - 600, Date.now() / 1000 - 600);
+    await r.reply("s", prompt_id, "answer 1", { env });
+    for (let i = 0; i < 240 && existsSync(lock) && readFileSync(lock, "utf8") === dead; i++) await sleep(25);
+    writeFileSync(join(first, "go"), "");
+    await sleep(500);
+    await r.idle();
+    r.check("it removed the dead lock", !existsSync(join(first, "live")));
     r.same("once and in order", r.texts("s"), pair(0, 1));
   },
   "a sender that was asleep keeps its lock": async (r) => {
@@ -631,6 +652,18 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.probe = () => "ok"; r.hooks = HOOKS;
     await r.user("s", "question 4"); await r.idle();
     r.same("all arrive", r.texts("s"), [...pair(1), "question 2", "question 3", "question 4"]);
+  },
+  "the server is not asked a question after the time limit of a run": async (r) => {
+    r.knowsIds = false;
+    await r.turn("s", 1);
+    await r.down(); await r.user("s", "question 2"); await r.idle(); r.up();
+    r.edit(r.records()[0], 5, "9");
+    r.limits({ UNSENT_RUN_SECONDS: 3 });
+    r.answer = () => "stall";
+    const before = r.probes;
+    await r.user("s", "question 3"); await r.idle();
+    r.same("the turn was sent", r.sent("question 2"), 1);
+    r.same("no question", r.probes, before);
   },
   "a turn whose transcript cannot be read for a moment is kept": async (r) => {
     await r.down(); await r.turn("s", 1); r.up();

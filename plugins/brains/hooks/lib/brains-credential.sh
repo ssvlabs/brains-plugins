@@ -799,14 +799,25 @@ _brains_make_once() {  # path, text
 # Earlier versions made a folder of the same name.
 _brains_unmake() { rm -f "$1" 2>/dev/null || rmdir "$1" 2>/dev/null; return 0; }
 
+_brains_health_old() { [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }
+
+# Remove a lock whose holder died. One writer at a time looks again and does it, or a
+# slow one would remove the lock that another one has taken since.
+_brains_health_break() {  # lock
+  if _brains_make_once "$1.take"; then
+    ! _brains_health_old "$1" || _brains_unmake "$1"
+    _brains_unmake "$1.take"
+  elif _brains_health_old "$1.take"; then
+    _brains_unmake "$1.take"
+  fi
+}
+
 _brains_health_lock() {
   local d i
   d="$1"; i=0
   while [ "$i" -lt 20 ]; do
     if _brains_make_once "$d/.lock"; then return 0; fi
-    if find "$d/.lock" -maxdepth 0 -mmin +1 2>/dev/null | grep -q .; then
-      _brains_unmake "$d/.lock"
-    fi
+    ! _brains_health_old "$d/.lock" || _brains_health_break "$d/.lock"
     i=$((i + 1))
     sleep 0.05
   done

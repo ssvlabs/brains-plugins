@@ -514,22 +514,50 @@ section("health — per capability, ordered by logical generation");
   const bin = join(freshState(), "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "mkdir"), `#!/bin/sh\n${Bun.which("mkdir")} "$@" 2>/dev/null && exit 0\nfor last; do :; done\n[ -d "$last" ]\n`, { mode: 0o755 });
+  // The state is written before its number. A pause between them shows a write without the lock.
+  writeFileSync(join(bin, "mv"), `#!/bin/sh\n${Bun.which("mv")} "$@"\nsleep 0.0$(($$ % 4))\n`, { mode: 0o755 });
   const r = sh(
     `U="${ORIGIN}/inbox/claude"; top="$BRAINS_STATE_DIR"\n` +
       `for n in 1 2 3; do\n` +
       `  BRAINS_STATE_DIR="$top/$n"; mkdir "$BRAINS_STATE_DIR"\n` +
       `  for i in 1 2 3 4 5 6 7 8 9 10; do ( g=$(brains_health_begin inbox "$U"); echo "$g" >>"$top/$n.got"; brains_health_apply inbox "$U" "$g" "w$g" ) & done; wait\n` +
       // Health lives under a per-endpoint namespace, so glob rather than hardcode it.
-      `  echo $(cat "$BRAINS_STATE_DIR"/health/*/inbox/gen) $(sort -n "$top/$n.got")\n` +
+      `  cd "$BRAINS_STATE_DIR"/health/*/inbox; echo $(cat gen) $(cat applied) $(cat state) $(sort -n "$top/$n.got")\n` +
       `done`,
     { env: { PATH: `${bin}:${process.env.PATH}` } },
   );
-  const rounds = r.stdout.trim().split("\n").map((line) => line.split(" ").map(Number));
+  const rounds = r.stdout.trim().split("\n").map((line) => line.split(" "));
   check("ten concurrent writers allocate ten distinct generations with none lost",
-    rounds.length === 3 && rounds.every(([last, ...got]) => {
-      const mine = got.filter((n) => n > 0);
-      return got.length === 10 && mine.length > 1 && last === mine.length && mine.every((n, i) => n === i + 1);
+    rounds.length === 3 && rounds.every(([last, applied, stored, ...got]) => {
+      const mine = got.map(Number).filter((n) => n > 0);
+      return got.length === 10 && mine.length > 1 && Number(last) === mine.length && mine.every((n, i) => n === i + 1) &&
+        mine.includes(Number(applied)) && stored === `w${applied}`;
     }), r.stdout + r.stderr);
+}
+{
+  // Earlier versions made the health lock and the marks as folders.
+  const r = sh(
+    `U="${ORIGIN}/inbox/claude"; d=$(_brains_health_dir inbox "$U"); s=$(_brains_signal_dir "$U")\n` +
+      `mkdir -p "$d/.lock" "$s/no-credential"; touch -t 202001010000 "$d/.lock"\n` +
+      `brains_health_claim_signal no-credential "$U" && echo claimed\n` +
+      `brains_health_note inbox "$U" ok; echo "$(brains_health_state inbox "$U")"; ls -A "$d" "$s" | grep -c 'lock\\|no-cred'\n` +
+      `brains_health_claim_signal no-credential "$U" && echo claimed`,
+  );
+  check("a lock and a mark that an earlier version left as folders are removed", r.stdout === "ok\n0\nclaimed\n", r.stdout + r.stderr);
+}
+{
+  // Two writers find an old lock, and the first one is slow to remove it. When it does, it must
+  // still be the old one, not the lock that the other writer has taken since.
+  const top = freshState(), bin = join(top, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "rm"), `#!/bin/sh\ncase "$*" in *.lock) mkdir "${top}/first" 2>/dev/null && { sleep 0.5; [ -n "$(find "$2" -mmin +1)" ] || : >"${top}/live"; } ;; esac\nexec ${Bun.which("rm")} "$@"\n`, { mode: 0o755 });
+  const r = sh(
+    `U="${ORIGIN}/inbox/claude"; d=$(_brains_health_dir inbox "$U"); mkdir -p "$d"; : >"$d/.lock"; touch -t 202001010000 "$d/.lock"\n` +
+      `for i in 1 2 3; do ( _brains_health_lock "$d" && { sleep 0.8; _brains_health_unlock "$d"; } ) & done; wait\n` +
+      `[ -d "${top}/first" ] && echo slow; [ -e "${top}/live" ] && echo "removed a live lock"; ls -A "$d"`,
+    { env: { PATH: `${bin}:${process.env.PATH}` } },
+  );
+  check("a slow writer does not remove a health lock that another one has taken", r.stdout === "slow\n", r.stdout + r.stderr);
 }
 {
   // The read-scoped token: GET /inbox needs `read`, POST /ingest needs `write`, so this shape
