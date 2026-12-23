@@ -942,7 +942,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
       ids.push(r.stored.alice.find((t) => t.session === session)!.id!);
     }
     r.check("the same id for two passwords", ids[0] && ids[0] === ids[1], ids);
-    r.check("the id names its prompt and role", ids[0].startsWith("55555555-0000-4000-8000-000000000000:user:"), ids);
+    r.check("the id names its prompt and role, and ends in a hash", /^55555555-0000-4000-8000-000000000000:user:[0-9a-f]{16}$/.test(ids[0]), ids);
   },
   "a turn keeps its id when the filter changes between two tries": async (r) => {
     r.limits({});
@@ -968,6 +968,25 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     await r.turn("s", 2);
     const ids = r.requests.filter((q) => q.body.content.startsWith("password")).map((q) => q.body.turn_id);
     r.check("sent two times with one id", ids.length === 2 && ids[0] === ids[1], ids);
+  },
+  "a record of the version without a filter does not send the hash of a secret": async (r) => {
+    await r.down();
+    const secret = await r.user("s", "password: FAKEfake0"); await r.idle();
+    const plain = await r.user("t", "question 1"); await r.idle();
+    const old: string[] = [];
+    for (const file of r.records()) {
+      const fields = readFileSync(file, "utf8").split("\t");
+      old.push(`${[secret, plain][file.includes("/t/") ? 1 : 0].prompt_id}:user:${fields[2]}`);
+      fields[0] = old.at(-1)!;
+      writeFileSync(file, fields.join("\t"));
+    }
+    r.up();
+    await r.reply("s", secret.prompt_id, "answer 1"); await r.idle();
+    await r.reply("t", plain.prompt_id, "answer 1"); await r.idle();
+    const id = (session: string) => r.stored.alice.find((t) => t.session === session && t.role === "user")!.id!;
+    r.same("two old records", old.length, 2);
+    r.check("a new id for the text with a secret", id("s").startsWith(secret.prompt_id) && !old.includes(id("s")), [id("s"), old]);
+    r.check("the same id for the other one, which the server can have", old.includes(id("t")), [id("t"), old]);
   },
   "a turn whose filter takes the whole run is dropped after some tries": async (r) => {
     r.limits({ UNSENT_RUN_SECONDS: 2 });

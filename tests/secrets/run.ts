@@ -55,5 +55,17 @@ const t0 = performance.now();
 const out = filter([big])[0];
 check("filters a million characters in less than five seconds", out === line.repeat(12_000) + REMOVED[0][1] && performance.now() - t0 < 5_000, performance.now() - t0);
 
+// jq is slow on many matches in one long string, so a long JSON line is divided between its objects.
+const objects = Array.from({ length: 3_000 }, (_, i) => (i % 2 ? { user: "a", password: "abc&Def9ghij" } : { password: `${FAKE}&x`, user: "a" }));
+const rows = filter([JSON.stringify(objects)])[0];
+check("replaces each password of a long JSON line",
+  rows === JSON.stringify(objects.map((o) => ({ ...o, password: "[secret removed: password]" }))), rows);
+
+// Many separators after a label must not give the patterns many ways to read the text.
+for (const label of ["Bearer ", "api_key: "]) for (const separator of ["_", ".", "-"]) {
+  const text = label + `a${separator}`.repeat(4_000), began = performance.now();
+  check(`is fast on many "${separator}" after "${label}"`, filter([text])[0] === text && performance.now() - began < 5_000, performance.now() - began);
+}
+
 console.log(failed ? `\n${failed} failed` : "\nall passed");
 process.exit(failed ? 1 : 0);

@@ -84,12 +84,15 @@ _unsent_sha() {  # stdin
 _UNSENT_NORM='def norm: if test("\\S") then capture("^\\s*(?<t>[\\s\\S]*\\S)").t else "" end;'
 
 # The id that is sent: the record's id with a hash of the filtered text. A hash of
-# the full text would let its reader try passwords.
+# the full text would let its reader try passwords. An earlier version put that hash in the
+# id; such an id stays only when the filter finds nothing. The line end makes a new id
+# different from an id of that version.
 _unsent_sent_id() {  # the record's id, text
   local text sha
   text=$(printf '%s' "$2" | jq -L "$HOOK_DIR/lib" -Rsj "include \"brains-secrets\"; $_UNSENT_NORM remove_secrets | norm" 2>/dev/null) &&
-    [ -n "$text" ] && sha=$(printf '%s' "$text" | _unsent_sha) && [ -n "$sha" ] &&
-    printf '%s:%s' "${1%:*}" "$sha"
+    [ -n "$text" ] && sha=$(printf '%s' "$text" | _unsent_sha) && [ -n "$sha" ] || return 1
+  if [ "${1##*:}" = "$sha" ]; then printf '%s' "$1"; return 0; fi
+  sha=$(printf '%s\n' "$text" | _unsent_sha) && [ -n "$sha" ] && printf '%s:%s' "${1%:*}" "$sha"
 }
 
 # Record one turn. Echoes the record's path, or nothing when the turn cannot be
@@ -413,7 +416,7 @@ _unsent_session() {  # session directory, own record, own text
     # A record without a hash in its id has sent nothing yet.
     began="$SECONDS"
     sent="$id"
-    if [ "${id%:}" != "$id" ]; then
+    if [ "${id%:}" != "$id" ] || [ "${id##*:}" = "$sha" ]; then
       sent=$(_unsent_sent_id "$id" "$_unsent_text")
       if [ -n "$sent" ]; then
         id="$sent"
