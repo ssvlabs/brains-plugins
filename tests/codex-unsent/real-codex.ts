@@ -170,8 +170,9 @@ try {
   const starters = existsSync(join(root, "other-started")) ? readFileSync(join(root, "other-started"), "utf8") : "";
   check("another MCP server is started by the sessions, not by the sender", [/ exec /.test(starters), /app-server/.test(starters)], [true, false]);
   check("the sender trusts no folder", readFileSync(join(home, "config.toml"), "utf8").includes('[projects."/"]'), false);
-  const files = data().flatMap((d) => existsSync(join(d, "unsent-codex")) ? readdirSync(join(d, "unsent-codex")) : []);
-  check("no pipe or half-written record stays", files.filter((n) => /pipes|new/.test(n)), []);
+  const left = () => data().flatMap((d) => existsSync(join(d, "unsent-codex")) ? readdirSync(join(d, "unsent-codex")) : []).filter((n) => /pipes|new/.test(n));
+  await settle(() => left().length === 0);   // the last send can still be in progress
+  check("no pipe or half-written record stays", left(), []);
   if (failed) console.log(log(), kept());
 } finally {
   server.stop(true);
