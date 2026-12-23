@@ -913,6 +913,47 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.check("both hooks return at once", a.ms < 15_000 && b.ms < 15_000, [a.ms, b.ms]);
     await r.down(); await r.idle();
   },
+  "a secret does not leave the machine, in a turn, a reply or a turn sent later": async (r) => {
+    const key = "ghp_" + "FAKE".repeat(9), mark = "[secret removed: github token]";
+    const first = await r.user("s", `use ${key} here`); await r.idle();
+    await r.reply("s", first.prompt_id, `I used ${key}.`); await r.idle();
+    await r.down();
+    const second = await r.user("s", `again ${key}`); await r.idle();
+    await r.reply("s", second.prompt_id, `password: FAKEfake0 and ${key}`); await r.idle();
+    r.up();
+    await r.turn("s", 3);
+    await r.user("s", `no record ${key}`, { noId: true }); await r.idle();
+    r.same("each turn, once, with a mark", r.texts("s"), [`use ${mark} here`, `I used ${mark}.`, `again ${mark}`,
+      `password: [secret removed: password] and ${mark}`, ...pair(3), `no record ${mark}`]);
+    r.check("no request has it", !/FAKE/.test(JSON.stringify(r.requests)), r.requests);
+    r.check("no log line has it", !/FAKE/.test(r.log()), r.log());
+    r.same("no record is left", r.records().length, 0);
+  },
+  "the id that leaves the machine says nothing about a removed secret": async (r) => {
+    const ids: string[] = [];
+    for (const [i, word] of ["FAKEfake0", "FAKEfake1"].entries()) {
+      const session = `s${i}`, prompt_id = "55555555-0000-4000-8000-000000000000", prompt = `password: ${word}`;
+      await r.hook({ session_id: session, transcript_path: r.transcript(session), prompt_id, prompt }); await r.idle();
+      ids.push(r.stored.alice.find((t) => t.session === session)!.id!);
+    }
+    r.check("the same id for two passwords", ids[0] && ids[0] === ids[1], ids);
+  },
+  "a filter that fails sends nothing, and the turns go out when it works again": async (r) => {
+    r.limits({});
+    const module = join(r.hooks, "lib", "brains-secrets.jq"), good = readFileSync(module);
+    await r.down();
+    await r.turn("s", 1);
+    r.up();
+    writeFileSync(module, "def broken: {;\n");
+    const { prompt_id } = await r.user("s", "question 2"); await r.idle();
+    r.same("no request", r.requests.filter((q) => q.body.content).length, 0);
+    r.same("the records of the first turn stay", r.records().length, 2);
+    r.check("logged", /capture user: (unfiltered|not sent, the secret filter failed)/.test(r.log()), r.log());
+    writeFileSync(module, good);
+    for (const f of r.records()) utimesSync(f, Date.now() / 1000 - 120, Date.now() / 1000 - 120);
+    await r.reply("s", prompt_id, "answer 2"); await r.idle();
+    r.same("sent later", r.texts("s"), [...pair(1), "answer 2"]);
+  },
   "records older than a week are removed at session start": async (r) => {
     await r.down(); await r.turn("s", 1); await r.turn("s", 2);
     const [old] = r.records().sort();

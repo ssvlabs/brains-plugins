@@ -1,0 +1,59 @@
+#!/usr/bin/env bun
+// Contract test for the secret filter (plugins/brains/hooks/lib/brains-secrets.jq), run with the real jq.
+// Every secret is invented and put together at run time, so no secret scanner flags this file.
+//
+// Run:   bun run tests/secrets/run.ts
+
+import "../no-banners.ts";
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
+
+const LIB = resolve(import.meta.dir, "..", "..", "plugins", "brains", "hooks", "lib");
+const FAKE = "FAKEfake0", LONG = FAKE.repeat(4);
+
+// [text, text that is sent]
+const REMOVED: [string, string][] = [
+  ["key " + "ghp_" + "F".repeat(36) + ".", "key [secret removed: github token]."],
+  ["sk-" + "ant-" + "FAKE".repeat(6), "[secret removed: anthropic key]"],
+  ["AKIA" + "FAKE".repeat(4), "[secret removed: aws key id]"],
+  ["xoxb-" + "FAKE-".repeat(3) + "FAKE", "[secret removed: slack token]"],
+  ["a\n-----BEGIN " + "PRIVATE KEY-----\n" + "FAKE".repeat(8) + "\n-----END " + "PRIVATE KEY-----\nb", "a\n[secret removed: private key]\nb"],
+  [`Authorization: Bearer ${LONG}`, "Authorization: Bearer [secret removed: credential]"],
+  [`postgres://app:${FAKE}@db/app`, "postgres://app:[secret removed: password]@db/app"],
+  [`DB_PASSWORD="two words ${FAKE}"\nPORT=1`, 'DB_PASSWORD="[secret removed: password]"\nPORT=1'],
+  [`{"password":"${FAKE}&x"}`, '{"password":"[secret removed: password]"}'],
+  [`const apiKey = "${LONG}";`, 'const apiKey = "[secret removed: api key]";'],
+];
+const KEPT = [
+  "", "\n", "Hello 🙂 — 密码", "commit 921ac8fe4c0b2d7e6a5f4c3b2a1908f7e6d5c4b3",
+  "id 550e8400-e29b-41d4-a716-446655440000", "data:image/png;base64," + "iVBORw0KGgo/+x1".repeat(200),
+  "ssh-ed25519 " + "AAAAC3NzaC1lZDI1NTE5" + "Ab1".repeat(14), "0x52908400098527886E0F7030069857D2E4169EE7",
+  "DB_PASSWORD=$DB_PASSWORD TOKEN=$(cat token)", "const password = req.body.password;",
+  'password: "Must be at least 8 characters"', "[secret removed: github token]",
+];
+
+let failed = 0;
+const check = (name: string, ok: boolean, detail: unknown = "") => {
+  if (!ok) failed++;
+  console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : ` — ${JSON.stringify(detail).slice(0, 400)}`}`);
+};
+function filter(texts: string[]): string[] {
+  const p = spawnSync("jq", ["-L", LIB, "-c", 'include "brains-secrets"; map(remove_secrets)'], { input: JSON.stringify(texts), encoding: "utf8", maxBuffer: 1 << 28 });
+  if (p.status !== 0) throw new Error(p.stderr);
+  return JSON.parse(p.stdout);
+}
+
+const once = filter(REMOVED.map(([text]) => text));
+REMOVED.forEach(([, want], i) => check(`replaces: ${want.slice(0, 60)}`, once[i] === want, once[i]));
+const kept = filter(KEPT);
+KEPT.forEach((text, i) => check(`keeps: ${text.slice(0, 50)}`, kept[i] === text, kept[i]));
+check("a second pass changes nothing", JSON.stringify(filter(once)) === JSON.stringify(once));
+
+const line = "an ordinary line of about eighty characters, as most answers of a model have them\n";
+const big = line.repeat(12_000) + REMOVED[0][0];
+const t0 = performance.now();
+const out = filter([big])[0];
+check("filters a million characters in less than five seconds", out === line.repeat(12_000) + REMOVED[0][1] && performance.now() - t0 < 5_000, performance.now() - t0);
+
+console.log(failed ? `\n${failed} failed` : "\nall passed");
+process.exit(failed ? 1 : 0);

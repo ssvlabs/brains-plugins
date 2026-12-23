@@ -8,6 +8,7 @@ This repo publishes the brains plugin for Codex and Claude Code. README.md cover
 
 - `plugins/brains/generated/capability-catalog.json` and every file its `artifacts[].artifact_path` lists (today five `plugins/brains/skills/*/SKILL.md` files with a "Do not hand-edit" header) are generated upstream. Do not hand-edit them. They change only through a sync PR that updates the artifacts, the catalog and the version together.
 - `tests/plugin-contract/run.ts` pins each artifact's bytes to its `artifact_sha256` in the catalog. `scripts/generated-artifact-guard.sh` fails a PR that changes an artifact without the catalog.
+- `plugins/brains/hooks/lib/brains-secrets.jq` is generated upstream too, from the server's list of secret formats, and is not in the catalog. Do not hand-edit it: a turn that is filtered here and on the server must give the same text. `tests/secrets/run.ts` holds samples of what it must replace and must keep.
 - The rest of `plugins/brains/` (core.md, hooks, the other skills, manifests, .mcp.json) is authored here.
 
 ## Versioning
@@ -31,6 +32,7 @@ Bun 1.3.8 (the CI version), Node 22 and jq. The hooks parse with jq; without it 
     bun run tests/tool-error/run.ts
     bun run tests/credential/run.ts
     bun run tests/unsent/run.ts
+    bun run tests/secrets/run.ts
     bash scripts/generated-artifact-guard.sh origin/main
 
 - The guard compares committed history, so it refuses uncommitted changes to tracked files.
