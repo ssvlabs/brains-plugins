@@ -32,7 +32,7 @@ if (!process.env.BRAINS_TEST_HOOKS) {
   writeFileSync(file, source);
   const account = join(HOOKS, "brains-account.sh");
   source = existsSync(account) ? readFileSync(account, "utf8") : "";
-  for (const [real, short] of [["ACCOUNT_LOOKS_START=\"0 10 30\"", "ACCOUNT_LOOKS_START=\"0 2 5\""], ["ACCOUNT_LOOKS=\"6 20\"", "ACCOUNT_LOOKS=\"6 8\""]]) {
+  for (const [real, short] of [["ACCOUNT_LOOKS_START=\"3 12 30\"", "ACCOUNT_LOOKS_START=\"1 4 8\""], ["ACCOUNT_LOOKS=\"6 20\"", "ACCOUNT_LOOKS=\"6 8\""]]) {
     if (source.split(real).length !== 2) throw new Error(`the wait ${JSON.stringify(real)} moved; update this suite`);
     source = source.replace(real, short);
   }
@@ -910,6 +910,28 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
       r.same(old, r.texts(`s${i}`), ["question 1"]);
     }
   },
+  "a session that starts beside a turn or a tool still sees a renewal": async (r) => {
+    await r.turn("s", 1);
+    await r.brainsTool();
+    await r.start();
+    await sleep(2_500);   // the first look is over
+    r.signIn("tok-a2", "alice");
+    r.same("known", await r.known(2), 2);
+  },
+  "a sign-in made some seconds after the session start is known": async (r) => {
+    r.signIn(""); await r.start(); await sleep(2_500); r.signIn("tok-a1", "alice");
+    r.same("known", await r.known(1), 1);
+  },
+  "a keychain that does not answer is read once by a session start": async (r) => {
+    const bin = join(r.dir, "bin"), count = join(r.dir, "reads"); mkdirSync(bin);
+    writeFileSync(join(bin, "security"), `#!/bin/sh\necho x >>'${count}'\nexec sleep 30\n`, { mode: 0o755 });
+    // brains-account.sh alone, because the inbox reads the keychain too.
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: r.dir, TMPDIR: r.dir, BRAINS_STATE_DIR: r.state, BRAINS_ENDPOINT: `http://127.0.0.1:${r.port}` } as Record<string, string>;
+    for (const k of Object.keys(env)) if (/^(BRAINS_(CLAUDE|CREDENTIAL|API|INBOX)|CLAUDE|PLUGIN)/.test(k)) delete env[k];
+    spawnSync(BASH, [join(HOOKS, "brains-account.sh"), "start"], { env, stdio: "ignore" });
+    await sleep(12_000);
+    r.same("one read", existsSync(count) ? readFileSync(count, "utf8").length / 2 : 0, 1);
+  },
   "a sign-in renewed during a run, by a brains tool or by the prompt, sends the reply": async (r) => {
     for (const how of ["tool", "prompt"]) {
       const [a, b, c] = ["a", "b", "c"].map((t) => `tok-${how}-${t}`);
@@ -943,7 +965,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
   "a sign-in that was never asked in its life keeps its turn and is not guessed": async (r) => {
     await r.turn("s", 1);
     r.signIn("tok-a2", "alice"); r.expired.add("tok-a2");
-    await r.start(); await sleep(6_000);
+    await r.start(); await sleep(10_000);
     await r.user("s", "question 2");
     await r.refused(); r.signIn("tok-a3", "alice"); await r.idle();
     r.same("not sent", r.texts("s"), pair(1));

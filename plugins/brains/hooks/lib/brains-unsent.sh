@@ -9,7 +9,7 @@
 #
 #   unsent/acct/<sign-in>            the account key the server gave that sign-in
 #                                    ("-" when it gave none); brains-account.sh asks early
-#   unsent/.look                     when brains-account.sh looks next
+#   unsent/.look                     when brains-account.sh looks next after a tool
 #   unsent/s/<session>/transcript-<hash>   the full path of the file where the client
 #                                    keeps this conversation; more than one when it moved
 #   unsent/s/<session>/<ms>-<role>-<pid>
@@ -273,7 +273,7 @@ _unsent_read_text() {  # session directory, id, role, hash, length
   for t in "$1"/transcript-*; do
     file=$(cat "$t" 2>/dev/null)
     [ -f "$file" ] && [ -r "$file" ] || { missing=3; continue; }
-    from=$(LC_ALL=C grep -n -F -m 1 -- "$prompt" "$file" 2>/dev/null | cut -d: -f1)
+    from=$(env LC_ALL=C grep -n -F -m 1 -- "$prompt" "$file" 2>/dev/null | cut -d: -f1)
     [ -n "$from" ] || continue
     while IFS= read -r line; do
       [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 2
@@ -291,7 +291,7 @@ _unsent_read_text() {  # session directory, id, role, hash, length
 # most likely first. A reply comes trimmed, as the hook was given it.
 _unsent_candidates() {  # transcript, first line, prompt id, role, length
   if [ "$4" = "user" ]; then
-    tail -n "+$2" "$1" 2>/dev/null | LC_ALL=C grep -F -m 50 -- "$3" | jq -Rc --arg p "$3" --argjson len "$5" "$_UNSENT_NORM"'
+    tail -n "+$2" "$1" 2>/dev/null | env LC_ALL=C grep -F -m 50 -- "$3" | jq -Rc --arg p "$3" --argjson len "$5" "$_UNSENT_NORM"'
       fromjson? | select(type == "object" and .type == "user" and .promptId == $p
         and .isMeta != true and .isSidechain != true)
       | .message.content
@@ -304,13 +304,13 @@ _unsent_candidates() {  # transcript, first line, prompt id, role, length
       | .[] | select((norm | length) == $len)' 2>/dev/null
   else
     # A reply is near its prompt, so the reading stops some prompts later.
-    tail -n "+$2" "$1" 2>/dev/null | LC_ALL=C awk -v p="$3" '
+    tail -n "+$2" "$1" 2>/dev/null | env LC_ALL=C awk -v p="$3" '
       match($0, /"promptId":"[^"]*"/) {
         q = substr($0, RSTART + 12, RLENGTH - 13)
         if (q != last && q != p && ++n > 10) exit
         last = q
       }
-      { print }' 2>/dev/null | LC_ALL=C grep -F '"assistant"' | jq -Rnc --argjson len "$5" "$_UNSENT_NORM"'
+      { print }' 2>/dev/null | env LC_ALL=C grep -F '"assistant"' | jq -Rnc --argjson len "$5" "$_UNSENT_NORM"'
       reduce (inputs | fromjson? | select(type == "object" and .type == "assistant" and .isSidechain != true)
               | {id: .message.id, t: [.message.content[]? | select(type == "object" and .type == "text") | .text]}
               | select(.t | length > 0)) as $m ([];

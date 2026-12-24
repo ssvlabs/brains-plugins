@@ -16,17 +16,18 @@ set -u
 
 [ -z "${PLUGIN_ROOT:-}" ] || exit 0   # Codex captures with its own sign-in
 
-ACCOUNT_LOOKS_START="0 10 30"   # seconds after the start of the hook
+ACCOUNT_LOOKS_START="3 12 30"   # seconds after the start of the hook; the inbox reads the sign-in at 0
 ACCOUNT_LOOKS="6 20"            # the second one only when the first got no answer
 
 MODE="${1:-tool}"
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ "$MODE" != "tool" ] || cat >/dev/null
 
-# One process at a time does the looking: the one that looks last, because it sees each
-# renewal before it. A time far ahead comes from a clock that was set back.
-_account_wait() {  # seconds after now; 1 when a later look is planned
+# Many tools can run together, so of these only the last one looks: it sees each renewal
+# before it. A time far ahead comes from a clock that was set back.
+_account_wait() {  # seconds after now; 1 when a later tool looks
   local file due mine other rest
+  if [ "$MODE" != "tool" ]; then sleep "$1"; return 0; fi
   file="$(unsent_dir)/.look"
   due=$(($(date +%s) + $1))
   other=""
@@ -45,8 +46,10 @@ _account_wait() {  # seconds after now; 1 when a later look is planned
 _account_look() {
   if ! brains_resolve_credential "$BASE"; then
     # Each read of the keychain can show the user a prompt, so one that failed is the last.
-    [ "$BRAINS_CRED_UNREAD$BRAINS_CRED_TRUNCATED" != "00" ] && [ -n "${BRAINS_CLAUDE_CREDENTIALS_FILE:-}" ] && return 1
-    return 2
+    # Without a keychain, or without a sign-in, look again.
+    [ "$BRAINS_CRED_UNREAD$BRAINS_CRED_TRUNCATED" != "00" ] && [ -z "${BRAINS_CLAUDE_CREDENTIALS_FILE:-}" ] &&
+      command -v security >/dev/null 2>&1 && return 2
+    return 1
   fi
   [ "$BRAINS_CRED_SOURCE" = "claude-oauth" ] || return 2   # nothing renews a configured token
   _unsent_fp=$(unsent_fingerprint)
