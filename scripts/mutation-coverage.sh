@@ -129,7 +129,7 @@ awk -v a="$anchor" '{ if (index($0, a)) print "  for (const m of MUTATIONS.slice
 # Fail fast: a mutant only has to be killed once, and most are killed early.
 case "$file" in
   *brains-codex-unsent.sh) first=codex-unsent; second=unsent ;;
-  *brains-unsent.sh|*brains-turn.sh) first=unsent; second=credential ;;
+  *brains-unsent.sh|*brains-turn.sh|*brains-account.sh) first=unsent; second=credential ;;
   *) first=credential; second=unsent ;;
 esac
 out=$(cd "$dir" && BRAINS_FAIL_FAST=1 bun run "tests/$first/run.ts" 2>&1)

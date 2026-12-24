@@ -111,6 +111,9 @@ if [ "$_resolved" = "0" ]; then
   exit 0
 fi
 
+# Claude Code can renew the sign-in with this very prompt or reply, after the turn has used the old one.
+"$HOOK_DIR/brains-account.sh" turn
+
 # One line per outcome, and a healthy one only the first time in a session, so
 # the log answers "is capture working" without growing by two lines a turn.
 # Before this the log had never carried a single line about capture, which is

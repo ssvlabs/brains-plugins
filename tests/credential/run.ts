@@ -1853,7 +1853,7 @@ section("cleanup runs on EXIT only — no shipped file installs a signal handler
   // A negative scan, deliberately: a comment mentioning TERM makes this FAIL
   // rather than pass, which is the safe direction for it to be wrong in.
   const hooksDir = join(PLUGIN, "hooks");
-  for (const name of ["brains-turn.sh", "brains-start.sh", "brains-end.sh", "brains-tool-error.sh",
+  for (const name of ["brains-turn.sh", "brains-start.sh", "brains-end.sh", "brains-tool-error.sh", "brains-account.sh",
                       join("lib", "brains-inbox.sh"), join("lib", "brains-credential.sh")]) {
     const offenders = readFileSync(join(hooksDir, name), "utf8")
       .split("\n")

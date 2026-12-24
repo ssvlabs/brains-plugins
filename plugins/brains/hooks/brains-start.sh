@@ -66,6 +66,9 @@ fi
 # A session can start with brains settings that change before its first turn.
 [ "$CODEX_PLUGIN_RUNTIME" = "0" ] || printf '%s' "$INPUT" | "$HOOK_DIR/brains-codex-unsent.sh" start >/dev/null 2>&1
 
+# In the background: the first turn can come after this sign-in has expired.
+"$HOOK_DIR/brains-account.sh" start
+
 # 5. Inbox engine (device report + full inbox + ack). Emits its own context,
 #    including the one-time capture-off signal when no credential resolves.
 [ -x "$LIB" ] && "$LIB" startup "$SESSION"
