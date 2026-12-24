@@ -999,6 +999,33 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     await Promise.all(Array.from({ length: 12 }, tool)); await sleep(14_000);
     r.check("few", reads() >= 1 && reads() <= 4, reads());
   },
+  "a Stop that a hook continued does not read the sign-in": async (r) => {
+    const count = join(r.dir, "reads");
+    const env = r.before("shasum", `echo x >>${count}`);
+    const stop = (stop_hook_active: boolean) => r.hook({ session_id: "s", transcript_path: r.transcript("s"), last_assistant_message: "answer", stop_hook_active }, env);
+    await stop(true); await sleep(9_000);
+    r.same("again", [existsSync(count), await r.known(0, 0), r.requests.length], [false, 0, 0]);
+    await stop(false);
+    r.same("the first one", await r.known(1), 1);
+  },
+  "after a failed keychain read, brains tools read it again only when a prompt could": async (r) => {
+    await r.start(); await r.known(1); await sleep(9_000);
+    const count = join(r.dir, "reads"), bin = join(r.dir, "bin"); mkdirSync(bin);
+    const keychain = (answer: string) => writeFileSync(join(bin, "security"), `#!/bin/sh\necho x >>'${count}'\n${answer}\n`, { mode: 0o755 });
+    // No sign-in file, so the hooks use the keychain; HOME has none of the user's.
+    const env = { PATH: `${bin}:${process.env.PATH}`, BRAINS_CLAUDE_CREDENTIALS_FILE: "" };
+    const reads = () => existsSync(count) ? readFileSync(count, "utf8").length / 2 : 0;
+    const tool = async () => { const n = reads(); await r.hook({ session_id: "s" }, env, "brains-account.sh"); await sleep(9_000); return reads() - n; };
+    const off = () => existsSync(join(r.state, "unsent", ".look-off"));
+    keychain("exit 128");
+    r.same("the first tool, and the next ones", [await tool() > 0, await tool(), await tool()], [true, 0, 0]);
+    keychain(`cat '${r.store}'`);
+    await r.hook({ session_id: "s", transcript_path: r.transcript("s"), prompt: "question 1" }, env); await sleep(9_000);
+    r.same("a prompt that could read it", [off(), await tool() > 0], [false, true]);
+    keychain("exit 128");
+    await r.hook({ session_id: "s", transcript_path: r.transcript("s"), prompt: "question 2" }, env);
+    r.same("a prompt that could not", [off(), await tool()], [true, 0]);
+  },
   "turns made while signed out are never sent": async (r) => {
     await r.turn("s", 1);
     r.signIn("");

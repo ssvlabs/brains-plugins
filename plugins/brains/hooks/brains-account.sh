@@ -47,10 +47,10 @@ _account_look() {
   if ! brains_resolve_credential "$BASE"; then
     # Each read of the keychain can show the user a prompt, so one that failed is the last.
     # Without a keychain, or without a sign-in, look again.
-    [ "$BRAINS_CRED_UNREAD$BRAINS_CRED_TRUNCATED" != "00" ] && [ -z "${BRAINS_CLAUDE_CREDENTIALS_FILE:-}" ] &&
-      command -v security >/dev/null 2>&1 && return 2
+    unsent_keychain_failed && return 2
     return 1
   fi
+  rm -f "$(unsent_dir)/.look-off" 2>/dev/null
   [ "$BRAINS_CRED_SOURCE" = "claude-oauth" ] || return 2   # nothing renews a configured token
   _unsent_fp=$(unsent_fingerprint)
   [ -n "$_unsent_fp" ] || return 1
@@ -83,6 +83,9 @@ _account_main() {
   last=0
   for at in $waits; do
     _account_wait $((at - last)) || return 0
+    # Tools can come in many groups, so after a failed read they wait for a prompt, a reply or
+    # a session start that could read the sign-in.
+    [ "$MODE" != "tool" ] || [ ! -e "$(unsent_dir)/.look-off" ] || return 0
     last="$at"
     _account_look; found="$?"
     brains_cred_release   # no copy of the sign-in stays on disk during the next wait
