@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # brains plugin — Codex turns whose first request may have failed. Registered on
-# UserPromptSubmit and Stop, beside the mcp_tool hooks of codex-capture-hooks.json.
+# UserPromptSubmit and Stop, beside the mcp_tool hooks of codex-capture-hooks.json, and
+# called with "start" by brains-start.sh, only to see the settings of a new session.
 #
 # Codex calls each mcp_tool hook once and shows its result to no other hook. So this
 # hook records every turn, and now and then a background part sends the recorded turns
@@ -13,6 +14,7 @@
 #   unsent-codex/.run-<n>             a send was started in this ten-minute slot
 #   unsent-codex/.skip                where the next send goes on, after one that stored nothing
 #   unsent-codex/.other               where and when a setting last changed the brains server
+#   unsent-codex/.store               where Codex kept its sign-in at the last hook
 #
 # FOUR INVARIANTS:
 #
@@ -56,9 +58,11 @@ plugin_id() {
   printf '%s@%s' "${p##*/}" "${m##*/}"
 }
 
+# `env LC_ALL=C`, and not `LC_ALL=C`: bash 5 on macOS can crash when it resets the variable
+# in a subshell and LANG is not set.
 capture_on() {
   [ -r "$CONFIG" ] || return 1
-  LC_ALL=C awk -v a="[hooks.state.\"$1:$CAPTURE_KEY:user_prompt_submit:0:0\"]" \
+  env LC_ALL=C awk -v a="[hooks.state.\"$1:$CAPTURE_KEY:user_prompt_submit:0:0\"]" \
                -v b="[hooks.state.\"$1:$CAPTURE_KEY:stop:0:0\"]" '
     /^[ \t]*\[/ { at = index($0, a) ? 1 : index($0, b) ? 2 : 0; next }
     at && /^[ \t]*trusted_hash[ \t]*=/ { trusted[at] = 1 }
@@ -70,7 +74,7 @@ capture_on() {
 # off. The approval settings of single tools do not count.
 changes_brains() {  # config file
   [ -r "$1" ] || return 0
-  LC_ALL=C awk '
+  env LC_ALL=C awk '
     /^[ \t]*#/ { next }
     /^[ \t]*\[/ { at = $0; key = "" }
     !/^[ \t]*\[/ { key = $0; if (key !~ /^[^=]*mcp_servers[ \t"\047]*=/) sub(/=.*/, "", key) }
@@ -122,6 +126,19 @@ sign_in_store() {
   local line
   line=$(grep -E '^[[:space:]]*"?mcp_oauth_credentials_store' "$CONFIG" 2>/dev/null | sed 's/#.*//' | tr -cd 'A-Za-z0-9_=')
   printf '%s' "${line:--}"
+}
+
+# Notes brains settings that can belong to another account, so that no Codex process from
+# before this moment records a turn. Sets OTHER.
+see_settings() {
+  local store last
+  OTHER=0
+  if changes_brains "$CONFIG"; then OTHER=1; note_other /; fi
+  store=$(sign_in_store); last="$store"
+  [ ! -f "$DIR/.store" ] || last=$(cat "$DIR/.store" 2>/dev/null)
+  [ "$last" = "$store" ] || note_other /
+  [ -f "$DIR/.store" ] && [ "$last" = "$store" ] || ! private_dir ||
+    ( umask 077; printf '%s' "$store" >"$DIR/.store.$$" && mv -f "$DIR/.store.$$" "$DIR/.store" ) 2>/dev/null
 }
 
 # The Codex process that runs this hook. Sets CODEX_BIN and CODEX_SECONDS, its age.
@@ -186,7 +203,7 @@ send_due() {
     elif [ $((ms / 1000)) -le $((now - MIN_AGE)) ]; then due=0; fi
   done
   [ "$due" -eq 0 ] || return 1
-  find "$DIR" -maxdepth 1 \( -name '.pipes.*' -o -name '.new.*' -o -name '.other.*' \) -mmin +10 -exec rm -rf {} + 2>/dev/null
+  find "$DIR" -maxdepth 1 \( -name '.pipes.*' -o -name '.new.*' -o -name '.other.*' -o -name '.store.*' \) -mmin +10 -exec rm -rf {} + 2>/dev/null
   old=$(find "$DIR" -maxdepth 1 -name '.run-*' ! -name ".run-$((now / SLOT_SECONDS))" 2>/dev/null)
   ( umask 077; set -C; : >"$DIR/.run-$((now / SLOT_SECONDS))" ) 2>/dev/null || return 1
   [ -z "$old" ] || printf '%s\n' "$old" | while IFS= read -r f; do rm -f "$f"; done
@@ -199,14 +216,14 @@ read_text() {  # turn id, role, hash, length, transcript
   local from line
   TEXT=""
   [ -f "$5" ] && [ -r "$5" ] || return 1
-  from=$(LC_ALL=C grep -n -F -m 1 -- "$1" "$5" 2>/dev/null | cut -d: -f1)
+  from=$(env LC_ALL=C grep -n -F -m 1 -- "$1" "$5" 2>/dev/null | cut -d: -f1)
   [ -n "$from" ] || return 1
   while IFS= read -r line; do
     [ "$(printf '%s' "$line" | jq -j "$_UNSENT_NORM norm" 2>/dev/null | _unsent_sha)" = "$3" ] || continue
     TEXT="$line"   # still a JSON string
     return 0
   done < <(tail -n "+$from" "$5" 2>/dev/null |
-    LC_ALL=C awk '/"type":"task_started"/ && ++n > 1 { exit } /"(message|item_completed|user_message|agent_message|task_complete)"/' |
+    env LC_ALL=C awk '/"type":"task_started"/ && ++n > 1 { exit } /"(message|item_completed|user_message|agent_message|task_complete)"/' |
     jq -Rc --arg role "$2" --argjson len "$4" "$_UNSENT_NORM"'
       fromjson? | .payload? | objects
       | if .type == "message" and .role == $role then [.content[]? | .text? | strings]
@@ -267,7 +284,7 @@ own_brains() {  # folder of the turn, transcript
 }
 
 send_all() {  # directory for the pipes
-  local params f files i left failed streak sent refused other skip next
+  local params f files i left failed streak sent refused other skip next result
   KNOWN_SAME=""
   mkfifo "$1/in" "$1/out" 2>/dev/null || return 1
   # In /, so that no project's settings apply.
@@ -304,6 +321,8 @@ send_all() {  # directory for the pipes
   call thread/start < <(printf '%s' "$params") || return 1
   THREAD=$(printf '%s' "$ANSWER" | jq -r '.result.thread.id // empty' 2>/dev/null)
   [ -n "$THREAD" ] || return 1
+  # Again, because the settings can have changed before Codex read them.
+  if changes_brains "$CONFIG"; then log "not sent: the settings changed the brains server"; return 0; fi
 
   sent=0; refused=0; other=0; streak=0; failed=""
   # After a run in which nothing was stored, the first turn is a probe. When it fails
@@ -315,12 +334,12 @@ send_all() {  # directory for the pipes
   i=0
   while [ "$left" -gt 0 ] && [ "$SECONDS" -lt "$RUN_SECONDS" ] && [ "$streak" -lt 5 ]; do
     f="${files[$i]}"
-    try_turn "$f"
-    case "$?" in
+    try_turn "$f"; result="$?"
+    case "$result" in
       0) rm -f "$f"; sent=$((sent + 1)); streak=0 ;;
       1) rm -f "$f"; refused=$((refused + 1)); streak=0 ;;
       2) rm -f "$f"; other=$((other + 1)) ;;
-      3) failed="$failed ${f##*/}"; streak=$((streak + 1))
+      3|5) [ "$result" = "5" ] || failed="$failed ${f##*/}"; streak=$((streak + 1))
          [ "$i" -gt 0 ] || [ "$skip" -le 1 ] ||
            files=("$f" "${files[@]:$skip}" "${files[@]:1:$((skip - 1))}") ;;
       *) ;;   # too young
@@ -339,7 +358,7 @@ send_all() {  # directory for the pipes
 }
 
 # 0 stored, 1 refused by the server, 2 not a turn of this sign-in or not readable,
-# 3 failed, 4 too young.
+# 3 failed, 4 too young, 5 the settings of its folder cannot be read, which costs no try.
 try_turn() {  # record; uses THREAD
   local turn session role sha len at since store cwd file now
   [ -f "$1" ] && [ ! -L "$1" ] || return 4
@@ -349,7 +368,7 @@ try_turn() {  # record; uses THREAD
   [ "$at" -le $((now - MIN_AGE)) ] || return 4
   [ "$store" = "$(sign_in_store)" ] || return 2
   own_brains "$cwd" "$file"
-  case "$?" in 1) return 2 ;; 2) return 3 ;; esac
+  case "$?" in 1) return 2 ;; 2) return 5 ;; esac
   read_text "$turn" "$role" "$sha" "$len" "$file" || return 3
   call mcpServer/tool/call < <(printf '%s' "$TEXT" | jq -c --arg t "$THREAD" --arg s "$session" --arg r "$role" --arg id "$turn:$role:$sha" \
     --argjson age "$((now - at))" --argjson client "$((now - since + MARGIN_SECONDS))" \
@@ -385,9 +404,13 @@ if ! capture_on "$PLUGIN"; then
   [ -L "$DIR" ] || rm -f "$DIR"/[0-9]-[0-9]*
   exit 0
 fi
+see_settings
+if [ "${1:-}" = "start" ]; then
+  cwd=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
+  case "$cwd" in /*) project_changes_brains "$cwd" ;; esac
+  exit 0
+fi
 find_codex || exit 0
-OTHER=0
-! changes_brains "$CONFIG" || { OTHER=1; note_other /; }
 record "$INPUT"
 if [ "$OTHER" = "0" ] && private_dir && send_due; then
   # Its own process group: Codex stops the group of a hook when the hook ends.

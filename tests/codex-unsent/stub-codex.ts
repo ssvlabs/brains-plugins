@@ -2,7 +2,7 @@
 // for its Codex process in the process tree.
 //   codex <any arguments>   runs the hook $STUB_HOOK with this process's stdin, as Codex does
 //   codex app-server        speaks the part of the app-server protocol that the hook uses
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const state = () => JSON.parse(readFileSync(process.env.STUB_STATE!, "utf8"));
 const note = (line: string) => appendFileSync(`${process.env.STUB_STATE}.log`, `${line}\n`);
@@ -40,6 +40,7 @@ for await (const chunk of Bun.stdin.stream()) {
       say({ id: m.id, result: { data: [s.broken ? { hooks: [], errors: [{ message: "bad config" }] } : { hooks: [hook("user_prompt_submit"), hook("stop")], errors: [] }] } });
     } else if (m.method === "config/read" && s.brokenFolder === m.params.cwd) say({ id: m.id, error: { code: -32603, message: "bad config" } });
     else if (m.method === "config/read") say({ id: m.id, result: { config: s.projects?.[m.params.cwd] ?? s.config ?? { mcp_servers: null, plugins: {} } } });
+    else if (m.method === "thread/start" && s.onThread) { writeFileSync(s.onThread[0], s.onThread[1]); say({ id: m.id, result: { thread: { id: "thread-1" } } }); }
     else if (m.method === "thread/start") say({ id: m.id, result: { thread: { id: "thread-1" } } });
     else if (m.method === "mcpServer/tool/call") {
       void toolCall(m, s);   // Codex reads the next request during a call

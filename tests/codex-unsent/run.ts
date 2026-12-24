@@ -217,9 +217,9 @@ for (const args of [["-p", "work"], ["--profile=work"], ["-c", "mcp_servers.brai
 
 test("no text on disk, and only the user can read the records", async (r) => {
   r.status = 503;
-  await r.turn("s1", "t1", "user", "a-secret-sentence"); await r.later();
+  await r.turn("s1", "t1", "user", "a-secret-sentence"); await r.later(); await r.idle();
   const dir = join(r.dir, "state", "unsent-codex");
-  const all = r.files().map((n) => readFileSync(join(dir, n), "utf8")).join("") + r.log();
+  const all = r.files().filter((n) => !n.startsWith(".pipes")).map((n) => readFileSync(join(dir, n), "utf8")).join("") + r.log();
   eq([/secret/.test(all), statSync(dir).mode & 0o777, statSync(join(dir, r.kept()[0])).mode & 0o777], [false, 0o700, 0o600]);
 });
 test("texts that are hard to carry", async (r) => {
@@ -274,7 +274,7 @@ for (const method of ["initialize", "mcpServer/tool/call"])
     await r.turn("s1", "t1", "user", "one"); await Bun.sleep(2_100);
     const ms = await r.turn("s1", "t2", "user", "two");
     eq(ms < 3_000, true, `the hook took ${ms} ms`);
-    await Bun.sleep(8_000);
+    await Bun.sleep(3_000); await r.idle(); await Bun.sleep(1_500);
     eq([r.files().filter((n) => n.startsWith(".pipes")), r.running()], [[], []]);
     eq(r.kept().length, 2);
   });
@@ -326,7 +326,7 @@ test("the turns keep their order after the server was away", async (r) => {
   eq(r.brains.of("alice"), all);
 });
 test("a later change of the user's brains settings sends no old turn, and they go after it", async (r) => {
-  r.status = 503; await r.turn("s1", "turn-1", "user", "alice's"); r.status = 200;
+  r.status = 503; await r.turn("s1", "turn-1", "user", "alice's"); await r.idle(); r.status = 200;
   r.config(`${ON}[mcp_servers.brains]\nurl = "x"\n`); r.signIn("bob", 60);
   await Bun.sleep(2_100); await r.turn("s2", "turn-2", "user", "bob's"); await Bun.sleep(1_500); await r.idle();
   eq([r.brains.calls, r.kept().length], [[], 1]);
@@ -337,7 +337,7 @@ test("a turn is dropped when Codex keeps its sign-in in another place", async (r
   r.status = 503; await r.turn("s1", "turn-1", "user", "alice's"); r.status = 200;
   r.config(`mcp_oauth_credentials_store = "file" # x\n${ON}`); r.signIn("bob", 60); await r.later();
   eq([r.brains.calls, r.kept()], [[], []]);
-  await r.turn("s1", "turn-2", "user", "bob's"); await r.later();
+  await Bun.sleep(2_100); await r.turn("s1", "turn-2", "user", "bob's"); await r.later();
   eq(r.brains.of("bob"), ["bob's"]);
 });
 for (const where of ["user", "project"])
@@ -352,18 +352,43 @@ for (const where of ["user", "project"])
     writeFileSync(other, line.replace(/^\d+/, String(Math.floor(Date.now() / 1000) + 30)));
     await r.turn("s1", "turn-2", "user", "two", { event: { cwd: sub } });
     eq(r.kept(), []);
-    if (where === "project") { await r.turn("s2", "turn-3", "user", "elsewhere", { event: { cwd: `${project}x` } }); eq(r.kept().length, 1, "another folder"); rmSync(join(r.dir, "state", "unsent-codex", r.kept()[0])); }
+    if (where === "project") { mkdirSync(`${project}x`); r.slot = 100_000; await r.turn("s2", "turn-3", "user", "elsewhere", { event: { cwd: `${project}x` } }); eq(r.kept().length, 1, "another folder"); rmSync(join(r.dir, "state", "unsent-codex", r.kept()[0])); }
     writeFileSync(other, line.replace(/^\d+/, "1000"));
     await r.turn("s1", "turn-4", "user", "four", { event: { cwd: sub } });
     eq(r.kept().length, 1, "a newer process");
   });
+for (const [what, before] of [["user setting", `${ON}[mcp_servers.brains]\nurl = "x"\n`], ["place of the sign-in", `mcp_oauth_credentials_store = "file"\n${ON}`]] as const)
+  test(`a ${what} that is gone before the first turn of its session records nothing`, async (r) => {
+    const start = () => { const p = Bun.spawnSync([process.env.BRAINS_TEST_BASH ?? "bash", join(PLUGIN, "hooks", "brains-start.sh")], {
+      stdin: Buffer.from(JSON.stringify({ session_id: "s1", cwd: r.dir, hook_event_name: "SessionStart" })),
+      env: { PATH: process.env.PATH!, HOME: join(r.dir, "home"), CODEX_HOME: join(r.dir, "home"), PLUGIN_ROOT: PLUGIN, PLUGIN_DATA: join(r.dir, "state"), BRAINS_STATE_DIR: join(r.dir, "state"), BRAINS_CREDENTIAL_STORE_DISABLED: "1", BRAINS_ENDPOINT: "http://127.0.0.1:9" } }); if (p.exitCode !== 0) throw new Error("start"); };
+    r.config(before); start(); r.config(ON);
+    const other = join(r.dir, "state", "unsent-codex", ".other");
+    if (what === "place of the sign-in") { eq(existsSync(other), false); await r.turn("s1", "turn-0", "user", "zero"); eq(r.kept(), [], "the turn that sees the change"); }
+    writeFileSync(other, readFileSync(other, "utf8").replace(/^\d+/, String(Math.floor(Date.now() / 1000) + 30)));
+    await r.turn("s1", "turn-1", "user", "one");
+    eq(r.kept(), []);
+  });
+test("settings that change while a send starts stop it", async (r) => {
+  await r.turn("s1", "turn-1", "user", "one"); await Bun.sleep(1_100);
+  r.set({ onThread: [join(r.dir, "home", "config.toml"), `${ON}[mcp_servers.brains]\nurl = "x"\n`] });
+  await r.hook({ session_id: "x", turn_id: "x", transcript_path: null, hook_event_name: "Stop", last_assistant_message: "x" });
+  for (let i = 0; i < 100 && !r.log().includes("not sent"); i++) await Bun.sleep(100);
+  eq([r.brains.calls, r.kept().length], [[], 1], r.log());
+});
+test("a folder whose settings cannot be read costs no try", async (r) => {
+  const project = join(r.dir, "project"); mkdirSync(project); r.set({ brokenFolder: project });
+  r.status = 503; await r.turn("s1", "turn-1", "user", "one", { event: { cwd: project } }); await r.turn("s2", "turn-2", "user", "two"); r.status = 200;
+  await r.later();
+  eq([r.brains.of("alice"), r.kept().map((n) => n[0])], [["two"], ["0"]]);
+});
 test("settings that Codex cannot read delete no turn", async (r) => {
   const project = join(r.dir, "project"); mkdirSync(project);
   r.set({ broken: true }); await r.turn("s1", "turn-1", "user", "one", { event: { cwd: project } }); await r.later();
   eq(r.kept().length, 1, "of the user");
   r.set({ broken: false, brokenFolder: project }); await r.later();
   eq(r.kept().length, 1, "of the folder");
-  r.set({ brokenFolder: undefined }); await r.later();
+  r.set({ brokenFolder: undefined }); await r.later(); await r.later();
   eq(r.brains.of("alice"), ["one"]);
 });
 test("no turn is passed over for ever when others always fail", async (r) => {
@@ -373,6 +398,12 @@ test("no turn is passed over for ever when others always fail", async (r) => {
   await r.later(); await r.later(); r.status = 200;
   await r.later(); await r.later();
   eq(r.brains.of("alice").sort(), ["good 1", "good 2", "good 3", "good 4"]);
+});
+test("no locale is reset in bash itself, because Homebrew bash 5 can crash then", async () => {
+  for (const f of ["brains-codex-unsent.sh", "brains-account.sh", "brains-turn.sh", "lib/brains-unsent.sh"]) {
+    const file = join(PLUGIN, "hooks", f);
+    if (existsSync(file)) eq(readFileSync(file, "utf8").split("\n").filter((l) => /(^|[^v]\s|[($|])LC_ALL=C/.test(l) && !/^\s*#/.test(l)), [], f);
+  }
 });
 test("a link in place of the folder is not followed", async (r) => {
   const elsewhere = join(r.dir, "elsewhere"); mkdirSync(elsewhere);
