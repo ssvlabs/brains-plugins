@@ -10,6 +10,7 @@
 #   unsent/acct/<sign-in>            the account key the server gave that sign-in
 #                                    ("-" when it gave none); brains-account.sh asks early
 #   unsent/.look                     when brains-account.sh looks next after a tool
+#   unsent/.look-off                 the last read of the keychain failed: no look after a tool
 #   unsent/s/<session>/transcript-<hash>   the full path of the file where the client
 #                                    keeps this conversation; more than one when it moved
 #   unsent/s/<session>/<ms>-<role>-<pid>
@@ -52,6 +53,15 @@ unsent_dir() { printf '%s/unsent' "$(brains_state_dir)"; }
 unsent_fingerprint() {
   { cat "$BRAINS_CRED_CONFIG"; printf '%s' "$BRAINS_URL_INGEST"; } 2>/dev/null |
     _unsent_sha
+}
+
+# True when the last read was one of the keychain and failed, for example because the user
+# said no to its prompt. Then no tool reads it again until another hook could.
+unsent_keychain_failed() {
+  [ "$BRAINS_CRED_UNREAD$BRAINS_CRED_TRUNCATED" != "00" ] && [ -z "${BRAINS_CLAUDE_CREDENTIALS_FILE:-}" ] &&
+    command -v security >/dev/null 2>&1 || return 1
+  [ ! -d "$(unsent_dir)" ] || [ -L "$(unsent_dir)" ] || ( umask 077; : >"$(unsent_dir)/.look-off" ) 2>/dev/null
+  return 0
 }
 
 # Is this still the sign-in of the machine? Asked before each request, because a run can
