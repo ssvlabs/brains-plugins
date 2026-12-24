@@ -16,6 +16,7 @@
 // Run:   bun run tests/credential/run.ts
 
 import "../no-banners.ts";
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -507,15 +508,70 @@ section("health — per capability, ordered by logical generation");
   check("the reverse order also lands on the newer outcome", r.stdout === "rejected", r.stdout);
 }
 {
-  const state = freshState();
+  // Some rounds, each in a new state folder: the writers also race to create it. A number that
+  // occurs twice is a lost update. On a loaded machine a writer may give up on the lock, by design:
+  // it gets a 0, and the others must still have 1, 2, 3 and so on. In Ubuntu 26.04 two processes at once can both "make" a folder;
+  // here each one does, so a lock that is a folder fails on every system.
+  const bin = join(freshState(), "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "mkdir"), `#!/bin/sh\n${Bun.which("mkdir")} "$@" 2>/dev/null && exit 0\nfor last; do :; done\n[ -d "$last" ]\n`, { mode: 0o755 });
+  // The state is written before its number. A pause between them shows a write without the lock.
+  writeFileSync(join(bin, "mv"), `#!/bin/sh\n${Bun.which("mv")} "$@"\nsleep 0.0$(($$ % 4))\n`, { mode: 0o755 });
   const r = sh(
-    `U="${ORIGIN}/inbox/claude"\nfor i in 1 2 3 4 5 6 7 8 9 10; do ( g=$(brains_health_begin inbox "$U"); brains_health_apply inbox "$U" "$g" "w$g" ) & done\nwait\n` +
+    `U="${ORIGIN}/inbox/claude"; top="$BRAINS_STATE_DIR"\n` +
+      `for n in 1 2 3; do\n` +
+      `  BRAINS_STATE_DIR="$top/$n"; mkdir "$BRAINS_STATE_DIR"\n` +
+      `  for i in 1 2 3 4 5 6 7 8 9 10; do ( g=$(brains_health_begin inbox "$U"); echo "$g" >>"$top/$n.got"; brains_health_apply inbox "$U" "$g" "w$g" ) & done; wait\n` +
       // Health lives under a per-endpoint namespace, so glob rather than hardcode it.
-      `printf '%s/%s' "$(cat "$BRAINS_STATE_DIR"/health/*/inbox/gen)" "$(cat "$BRAINS_STATE_DIR"/health/*/inbox/applied)"`,
-    { state },
+      `  cd "$BRAINS_STATE_DIR"/health/*/inbox; echo $(cat gen) $(cat applied) $(cat state) $(sort -n "$top/$n.got")\n` +
+      `done`,
+    { env: { PATH: `${bin}:${process.env.PATH}` } },
   );
+  const rounds = r.stdout.trim().split("\n").map((line) => line.split(" "));
   check("ten concurrent writers allocate ten distinct generations with none lost",
-    r.stdout === "10/10", r.stdout);
+    rounds.length === 3 && rounds.every(([last, applied, stored, ...got]) => {
+      const mine = got.map(Number).filter((n) => n > 0);
+      return got.length === 10 && mine.length > 1 && Number(last) === mine.length && mine.every((n, i) => n === i + 1) &&
+        mine.includes(Number(applied)) && stored === `w${applied}`;
+    }), r.stdout + r.stderr);
+}
+{
+  // Earlier versions made the health lock and the marks as folders.
+  const r = sh(
+    `U="${ORIGIN}/inbox/claude"; d=$(_brains_health_dir inbox "$U"); s=$(_brains_signal_dir "$U")\n` +
+      `mkdir -p "$d/.lock" "$s/no-credential"; touch -t 202001010000 "$d/.lock"\n` +
+      `brains_health_claim_signal no-credential "$U" && echo claimed\n` +
+      `brains_health_note inbox "$U" ok; echo "$(brains_health_state inbox "$U")"; ls -A "$d" "$s" | grep -c 'lock\\|no-cred'\n` +
+      `brains_health_claim_signal no-credential "$U" && echo claimed`,
+  );
+  check("a lock and a mark that an earlier version left as folders are removed", r.stdout === "ok\n0\nclaimed\n", r.stdout + r.stderr);
+}
+{
+  // Two writers find an old lock, and the first one is slow to remove it. When it does, it must
+  // still be the old one, not the lock that the other writer has taken since.
+  const top = freshState(), bin = join(top, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "rm"), `#!/bin/sh\ncase "$*" in *.lock) mkdir "${top}/first" 2>/dev/null && { sleep 0.5; [ -n "$(find "$2" -mmin +1)" ] || : >"${top}/live"; } ;; esac\nexec ${Bun.which("rm")} "$@"\n`, { mode: 0o755 });
+  const r = sh(
+    `U="${ORIGIN}/inbox/claude"; d=$(_brains_health_dir inbox "$U"); mkdir -p "$d"; : >"$d/.lock"; touch -t 202001010000 "$d/.lock"\n` +
+      `for i in 1 2 3; do ( _brains_health_lock "$d" && { sleep 0.8; _brains_health_unlock "$d"; } ) & done; wait\n` +
+      `[ -d "${top}/first" ] && echo slow; [ -e "${top}/live" ] && echo "removed a live lock"; ls -A "$d"`,
+    { env: { PATH: `${bin}:${process.env.PATH}` } },
+  );
+  check("a slow writer does not remove a health lock that another one has taken", r.stdout === "slow\n", r.stdout + r.stderr);
+}
+{
+  // The writer that may remove the old lock sleeps so long that another one replaces it.
+  const top = freshState(), bin = join(top, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "find"), `#!/bin/sh\nout=$(${Bun.which("find")} "$@")\ncase "$1" in *.lock) [ -e "$1.take" ] && mkdir "${top}/first" 2>/dev/null && while [ ! -e "${top}/go" ]; do sleep 0.05; done ;; esac\n[ -z "$out" ] || echo "$out"\n`, { mode: 0o755 });
+  const r = sh(
+    `U="${ORIGIN}/inbox/claude"; d=$(_brains_health_dir inbox "$U"); mkdir -p "$d"; : >"$d/.lock"; touch -t 202001010000 "$d/.lock"\n` +
+      `( _brains_health_break "$d/.lock" ) & while [ ! -d "${top}/first" ]; do sleep 0.05; done\n` +
+      `touch -t 202001010000 "$d/.lock.take"; _brains_health_lock "$d" && echo taken; : >"${top}/go"; wait; ls -A "$d"`,
+    { env: { PATH: `${bin}:${process.env.PATH}` } },
+  );
+  check("a writer that slept does not remove a health lock that another one has taken", r.stdout === "taken\n.lock\n", r.stdout + r.stderr);
 }
 {
   // The read-scoped token: GET /inbox needs `read`, POST /ingest needs `write`, so this shape
@@ -1332,6 +1388,11 @@ section("an expired client sign-in is not a sign-out — no note, one retry, and
     const store = fixture("retry-renewed", {
       mcpOAuth: { "a|1": { accessToken: "tok-expired-turn", serverUrl: `${ORIGIN}/mcp`, serverName: "brains" } },
     });
+    // An earlier turn stored whose sign-in this is. Without that the turn is not sent
+    // again, because the new sign-in can be of another user.
+    const signIn = createHash("sha256").update(`header = "Authorization: Bearer tok-expired-turn"\n${ORIGIN}/ingest/claude`).digest("hex").slice(0, 16);
+    mkdirSync(join(state, "unsent", "acct"), { recursive: true });
+    writeFileSync(join(state, "unsent", "acct", signIn), "a".repeat(32) + "\n");
     const mark = readHits().length;
     const r = runTurn(state, store, "retry-renewed");
     check("the hook does not wait for the retry", r.status === 0 && waitPosts(mark, 1, 40).length === 1, String(r.status));
@@ -1792,7 +1853,7 @@ section("cleanup runs on EXIT only — no shipped file installs a signal handler
   // A negative scan, deliberately: a comment mentioning TERM makes this FAIL
   // rather than pass, which is the safe direction for it to be wrong in.
   const hooksDir = join(PLUGIN, "hooks");
-  for (const name of ["brains-turn.sh", "brains-start.sh", "brains-end.sh", "brains-tool-error.sh",
+  for (const name of ["brains-turn.sh", "brains-start.sh", "brains-end.sh", "brains-tool-error.sh", "brains-account.sh",
                       join("lib", "brains-inbox.sh"), join("lib", "brains-credential.sh")]) {
     const offenders = readFileSync(join(hooksDir, name), "utf8")
       .split("\n")
@@ -2057,8 +2118,15 @@ sleep 0.5; printf '%s' "$(posts)"`,
     // gone.
     label: "the turn hook's ingest-lease cleanup (trap + explicit return)",
     file: "hooks/brains-turn.sh",
-    find: `    trap 'brains_cred_return "$BRAINS_CRED_CONFIG"' EXIT\n    ingest_send "$role" "$payload"\n    brains_cred_return "$BRAINS_CRED_CONFIG" ) >/dev/null 2>&1 &`,
-    replace: `    ingest_send "$role" "$payload" ) >/dev/null 2>&1 &`,
+    find: `    trap 'unsent_unlock; brains_cred_return "$BRAINS_CRED_CONFIG"' EXIT
+    if [ -n "$record" ]; then
+      unsent_send "$record" "$content"
+    else
+      ingest_send "$role" "$(printf '%s' "$content" | ingest_payload "$SESSION" "$role")"
+    fi
+    unsent_unlock
+    brains_cred_return "$BRAINS_CRED_CONFIG" ) >/dev/null 2>&1 &`,
+    replace: `    ingest_send "$role" "$(printf '%s' "$content" | ingest_payload "$SESSION" "$role")" ) >/dev/null 2>&1 &`,
     // Answers TWO questions, because "no lease left behind" alone is also what a
     // hook that never took one says. `posts` is read off the stub's receipt log
     // and proves the backgrounded request really happened; `leases` is the

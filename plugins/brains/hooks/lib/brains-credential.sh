@@ -290,7 +290,7 @@ _brains_discard() {
 # Echo the canonical origin of a URL, or return 1 to refuse it. Refusing is
 # always safe: it costs a discovered credential and never sends one anywhere.
 brains_origin() {
-  local url scheme rest authority host port oldlc bad
+  local url scheme rest authority host port
   url="${1:-}"
   case "$url" in
     http://*|https://*) ;;
@@ -306,11 +306,12 @@ brains_origin() {
   case "$authority" in *@*) return 1 ;; esac
   # Punycode cannot be done correctly here, and a wrong guess would compare two
   # different hosts as equal. Refuse instead.
-  oldlc="${LC_ALL-}"
-  LC_ALL=C
-  case "$authority" in *[!\ -~]*) bad=1 ;; *) bad=0 ;; esac
-  if [ -n "$oldlc" ]; then LC_ALL="$oldlc"; else unset LC_ALL; fi
-  [ "$bad" = "0" ] || return 1
+  # The list is written out, because a range depends on the locale, and a change
+  # of LC_ALL in a subshell can crash bash 5 on macOS when LANG is not set. The
+  # crash looked like a missing sign-in, so the turn was lost without a trace.
+  case "$authority" in
+    *[!][abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:%-]*) return 1 ;;
+  esac
 
   case "$authority" in
     \[*\])    host="$authority"; port="" ;;
@@ -569,7 +570,7 @@ _brains_resolve_credential_impl() {
   BRAINS_CRED_STATE="indeterminate"      # I2: downgrade only on proof
   BRAINS_CRED_SOURCE=""; BRAINS_CRED_BINDING=""; BRAINS_CRED_ORIGIN=""
   BRAINS_CRED_LOCATOR=""; BRAINS_CRED_COUNT=0; BRAINS_CRED_TRUNCATED=0
-  BRAINS_CRED_SAW_ENTRIES=0
+  BRAINS_CRED_SAW_ENTRIES=0; BRAINS_CRED_UNREAD=0
   brains_cred_release
   _brains_budget_start
 
@@ -646,7 +647,7 @@ _brains_resolve_credential_impl() {
       # in — and "sign in" is the right remedy for it. An UNREADABLE store is
       # not, and must not be reported as absence.
       2) BRAINS_CRED_STATE="no-credential"; return 1 ;;
-      *) return 1 ;;
+      *) BRAINS_CRED_UNREAD=1; return 1 ;;
     esac
     meta=$(jq -r '(.mcpOAuth // {}) | to_entries[]
            | select((.value.accessToken // "") != "")
@@ -790,21 +791,43 @@ _brains_health_dir() {   # capability, url
   printf '%s/health/%s/%s' "$(brains_state_dir)" "$(_brains_health_ns_for "$2")" "$1"
 }
 
+# Create a file that only one of several processes at once can create, with its text.
+# Not `mkdir`: the one in Ubuntu 26.04 (uutils) can succeed for two at the same time.
+_brains_make_once() {  # path, text
+  ( umask 077; set -C; printf '%s' "${2:-}" >"$1" ) 2>/dev/null
+}
+# Earlier versions made a folder of the same name.
+_brains_unmake() { rm -f "$1" 2>/dev/null || rmdir "$1" 2>/dev/null; return 0; }
+
+_brains_health_old() { [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }
+
+# Remove a lock whose holder died. One writer at a time looks again and does it, or a
+# slow one would remove the lock that another one has taken since. The file says who,
+# because a writer that sleeps here can lose that right.
+_brains_health_break() {  # lock
+  local me
+  me=$(exec sh -c 'echo "$PPID"')
+  if _brains_make_once "$1.take" "$me"; then
+    _brains_health_old "$1" && [ "$(cat "$1.take" 2>/dev/null)" = "$me" ] && _brains_unmake "$1"
+    [ "$(cat "$1.take" 2>/dev/null)" != "$me" ] || _brains_unmake "$1.take"
+  elif _brains_health_old "$1.take"; then
+    _brains_unmake "$1.take"
+  fi
+}
+
 _brains_health_lock() {
   local d i
   d="$1"; i=0
   while [ "$i" -lt 20 ]; do
-    if mkdir "$d/.lock" 2>/dev/null; then return 0; fi
-    if find "$d/.lock" -maxdepth 0 -mmin +1 2>/dev/null | grep -q .; then
-      rmdir "$d/.lock" 2>/dev/null
-    fi
+    if _brains_make_once "$d/.lock"; then return 0; fi
+    ! _brains_health_old "$d/.lock" || _brains_health_break "$d/.lock"
     i=$((i + 1))
     sleep 0.05
   done
   return 1
 }
 
-_brains_health_unlock() { rmdir "$1/.lock" 2>/dev/null; return 0; }
+_brains_health_unlock() { _brains_unmake "$1/.lock"; }
 
 # Echo a generation for a request that is about to start, or 0 when the lock
 # could not be taken. Skipping an update never blocks a turn.
@@ -877,14 +900,13 @@ brains_health_state() {   # capability, url
 # endpoint, so those are per capability.
 _brains_signal_dir() { printf '%s/health/%s/.signals' "$(brains_state_dir)" "$(_brains_health_ns_for "$1")"; }
 
-_brains_signal_release() { rmdir "$(_brains_signal_dir "$2")/$1" 2>/dev/null; return 0; }
+_brains_signal_release() { _brains_unmake "$(_brains_signal_dir "$2")/$1"; }
 
 brains_health_claim_signal() {   # key, url
   local d
   d=$(_brains_signal_dir "$2")
   mkdir -p "$d" 2>/dev/null || return 1
-  mkdir "$d/$1" 2>/dev/null || return 1
-  return 0
+  _brains_make_once "$d/$1"
 }
 
 # --------------------------------------------------------- the off-state signal
