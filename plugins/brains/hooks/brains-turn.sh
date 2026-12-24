@@ -76,6 +76,9 @@ if [ "$CLIENT" = "codex" ]; then
   exit 0
 fi
 
+# A Stop that another hook continued adds no turn, so it does not read the sign-in.
+[ -n "$PROMPT" ] || [ "$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null)" != "true" ] || exit 0
+
 # ---- capture credential -----------------------------------------------------
 [ -r "$CRED_LIB" ] || exit 0
 # shellcheck source=lib/brains-credential.sh
@@ -99,7 +102,7 @@ log() { mkdir -p "$STATE_DIR" 2>/dev/null; printf '[%s] [%s] %s\n' "$(date -u +%
 _resolved=1
 brains_resolve_credential "$BASE" || _resolved=0
 if [ "$_resolved" = "0" ] && [ "$BRAINS_CRED_UNREAD$BRAINS_CRED_TRUNCATED" != "00" ] &&
-   { [ -n "${BRAINS_CLAUDE_CREDENTIALS_FILE:-}" ] || ! command -v security >/dev/null 2>&1; }; then
+   ! unsent_keychain_failed; then
   brains_resolve_credential "$BASE" && _resolved=1
 fi
 if [ "$_resolved" = "0" ]; then
@@ -110,6 +113,9 @@ if [ "$_resolved" = "0" ]; then
   [ "$BRAINS_CRED_STATE" = "no-credential" ] || log "capture: not sent, sign-in $BRAINS_CRED_STATE"
   exit 0
 fi
+
+# Claude Code can renew the sign-in with this very prompt or reply, after the turn has used the old one.
+"$HOOK_DIR/brains-account.sh" turn
 
 # One line per outcome, and a healthy one only the first time in a session, so
 # the log answers "is capture working" without growing by two lines a turn.
@@ -236,8 +242,6 @@ if [ -n "$PROMPT" ]; then
 
 elif [ -n "$LAST_ASSISTANT" ] || [ -n "$TRANSCRIPT" ]; then
   # ---- Stop: ingest the last assistant text block, drain notifications ------
-  ACTIVE=$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null)
-  [ "$ACTIVE" = "true" ] && exit 0
   # The transcript is the fallback: it can be hundreds of megabytes, and this
   # part of the hook holds up the session.
   CONTENT="$LAST_ASSISTANT"

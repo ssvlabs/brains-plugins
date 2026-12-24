@@ -156,7 +156,27 @@ const CLAUDE_HOOK_EVENTS: Record<string, HookGroup[]> = {
       ],
     },
   ],
+  PostToolUse: [
+    {
+      matcher: "mcp__(plugin_brains_)?brains__.*",
+      hooks: [
+        {
+          type: "command",
+          command: 'BRAINS_STATE_DIR="${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PLUGIN_ROOT}"/hooks/brains-account.sh',
+        },
+      ],
+    },
+  ],
   PostToolUseFailure: [
+    {
+      matcher: "mcp__(plugin_brains_)?brains__.*",
+      hooks: [
+        {
+          type: "command",
+          command: 'BRAINS_STATE_DIR="${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PLUGIN_ROOT}"/hooks/brains-account.sh',
+        },
+      ],
+    },
     {
       matcher: "mcp__brains__.*",
       hooks: [
@@ -527,7 +547,9 @@ const CLAUDE_OPTIONAL_REGION = [
   "the project folder. There is no chat text and no token in these files, and only your user can read them. A",
   "note is removed when brains confirms the turn or keeps refusing it, and after a week at the latest.",
   "",
-  "A turn is sent again only to the brains account that was signed in when you made it. A turn you",
+  "A turn is sent again only to the brains account that was signed in when you made it. To know that",
+  "account, the plugin asks brains whose sign-in this is when a session starts, after a turn and after a",
+  "brains tool. That question holds no chat text, and the answer is kept in the same folder. A turn you",
   "make while you are signed out is never saved. A note stays when you sign out, so a turn made",
   "before that goes out if you sign in to the same account again within the week. To stop that,",
   "delete the `unsent` folder in the plugin's data folder.",

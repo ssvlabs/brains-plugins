@@ -8,7 +8,9 @@
 # first, with the text read again from the client's transcript file.
 #
 #   unsent/acct/<sign-in>            the account key the server gave that sign-in
-#                                    ("-" when it gave none)
+#                                    ("-" when it gave none); brains-account.sh asks early
+#   unsent/.look                     when brains-account.sh looks next after a tool
+#   unsent/.look-off                 the last read of the keychain failed: no look after a tool
 #   unsent/s/<session>/transcript-<hash>   the full path of the file where the client
 #                                    keeps this conversation; more than one when it moved
 #   unsent/s/<session>/<ms>-<role>-<pid>
@@ -51,6 +53,15 @@ unsent_dir() { printf '%s/unsent' "$(brains_state_dir)"; }
 unsent_fingerprint() {
   { cat "$BRAINS_CRED_CONFIG"; printf '%s' "$BRAINS_URL_INGEST"; } 2>/dev/null |
     _unsent_sha
+}
+
+# True when the last read was one of the keychain and failed, for example because the user
+# said no to its prompt. Then no tool reads it again until another hook could.
+unsent_keychain_failed() {
+  [ "$BRAINS_CRED_UNREAD$BRAINS_CRED_TRUNCATED" != "00" ] && [ -z "${BRAINS_CLAUDE_CREDENTIALS_FILE:-}" ] &&
+    command -v security >/dev/null 2>&1 || return 1
+  [ ! -d "$(unsent_dir)" ] || [ -L "$(unsent_dir)" ] || ( umask 077; : >"$(unsent_dir)/.look-off" ) 2>/dev/null
+  return 0
 }
 
 # Is this still the sign-in of the machine? Asked before each request, because a run can
@@ -218,8 +229,14 @@ _unsent_learn_account() {
   a=$(printf '%s' "$BRAINS_HTTP_BODY" | jq -r '.account // empty' 2>/dev/null)
   _unsent_is_account "$a" && [ -n "$_unsent_fp" ] || return 1
   [ -z "$(_unsent_account_of "$_unsent_fp")" ] || return 0
-  ( umask 077; mkdir -p "$(unsent_dir)/acct" && [ ! -L "$(unsent_dir)/acct" ] &&
-      printf '%s\n' "$a" >"$(unsent_dir)/acct/$_unsent_fp" ) 2>/dev/null
+  _unsent_keep_account "$a"
+}
+_unsent_no_account() { [ -e "$(unsent_dir)/acct/$_unsent_fp" ] || _unsent_keep_account -; }
+# Written in one step, because two hooks can do it at the same time as a third one reads it.
+_unsent_keep_account() {  # account or -
+  local d tmp
+  d="$(unsent_dir)/acct"; tmp="$d/.$_unsent_fp.$$.$RANDOM"
+  ( umask 077; mkdir -p "$d" && [ ! -L "$d" ] && printf '%s\n' "$1" >"$tmp" && mv -f "$tmp" "$d/$_unsent_fp" ) 2>/dev/null
 }
 
 # Ask the server whose sign-in this is. It is a question without text, and it also
@@ -228,7 +245,6 @@ _unsent_learn_account() {
 # checks the sign-in first and then refuses the question as an incomplete turn.
 # 2: no answer.
 _unsent_ask() {  # seconds
-  local f
   [ "$SECONDS" -lt "$_unsent_stop_at" ] && _unsent_signed_in || return 2
   ingest_once '{"probe":true}' "${1:-20}"
   if [ "$_outcome" = "ok" ]; then
@@ -238,9 +254,7 @@ _unsent_ask() {  # seconds
   fi
   [ "${BRAINS_HTTP_CODE:-}" = "400" ] || return 2
   _unsent_no_accounts=1
-  f="$(unsent_dir)/acct/$_unsent_fp"
-  [ -e "$f" ] ||
-    ( umask 077; mkdir -p "${f%/*}" && [ ! -L "${f%/*}" ] && printf '%s\n' - >"$f" ) 2>/dev/null
+  _unsent_no_account
   return 1
 }
 
@@ -281,7 +295,7 @@ _unsent_read_text() {  # session directory, id, role, hash, length
   for t in "$1"/transcript-*; do
     file=$(cat "$t" 2>/dev/null)
     [ -f "$file" ] && [ -r "$file" ] || { missing=3; continue; }
-    from=$(LC_ALL=C grep -n -F -m 1 -- "$prompt" "$file" 2>/dev/null | cut -d: -f1)
+    from=$(env LC_ALL=C grep -n -F -m 1 -- "$prompt" "$file" 2>/dev/null | cut -d: -f1)
     [ -n "$from" ] || continue
     while IFS= read -r line; do
       [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 2
@@ -299,7 +313,7 @@ _unsent_read_text() {  # session directory, id, role, hash, length
 # most likely first. A reply comes trimmed, as the hook was given it.
 _unsent_candidates() {  # transcript, first line, prompt id, role, length
   if [ "$4" = "user" ]; then
-    tail -n "+$2" "$1" 2>/dev/null | LC_ALL=C grep -F -m 50 -- "$3" | jq -Rc --arg p "$3" --argjson len "$5" "$_UNSENT_NORM"'
+    tail -n "+$2" "$1" 2>/dev/null | env LC_ALL=C grep -F -m 50 -- "$3" | jq -Rc --arg p "$3" --argjson len "$5" "$_UNSENT_NORM"'
       fromjson? | select(type == "object" and .type == "user" and .promptId == $p
         and .isMeta != true and .isSidechain != true)
       | .message.content
@@ -312,13 +326,13 @@ _unsent_candidates() {  # transcript, first line, prompt id, role, length
       | .[] | select((norm | length) == $len)' 2>/dev/null
   else
     # A reply is near its prompt, so the reading stops some prompts later.
-    tail -n "+$2" "$1" 2>/dev/null | LC_ALL=C awk -v p="$3" '
+    tail -n "+$2" "$1" 2>/dev/null | env LC_ALL=C awk -v p="$3" '
       match($0, /"promptId":"[^"]*"/) {
         q = substr($0, RSTART + 12, RLENGTH - 13)
         if (q != last && q != p && ++n > 10) exit
         last = q
       }
-      { print }' 2>/dev/null | LC_ALL=C grep -F '"assistant"' | jq -Rnc --argjson len "$5" "$_UNSENT_NORM"'
+      { print }' 2>/dev/null | env LC_ALL=C grep -F '"assistant"' | jq -Rnc --argjson len "$5" "$_UNSENT_NORM"'
       reduce (inputs | fromjson? | select(type == "object" and .type == "assistant" and .isSidechain != true)
               | {id: .message.id, t: [.message.content[]? | select(type == "object" and .type == "text") | .text]}
               | select(.t | length > 0)) as $m ([];
