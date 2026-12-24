@@ -114,7 +114,7 @@ was_other() {  # start of the Codex process, folder of the turn
   [ -f "$DIR/.other" ] || return 1
   while IFS=$'\t' read -r at dir; do
     case "$at" in ''|*[!0-9]*) continue ;; esac
-    [ "$at" -ge "$1" ] || continue
+    [ $((at + 2)) -ge "$1" ] || continue   # the start is a rounded time
     [ "$dir" != "/" ] || return 0
     case "$2/" in "$dir"/*) return 0 ;; esac
   done <"$DIR/.other"

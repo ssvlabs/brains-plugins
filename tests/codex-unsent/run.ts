@@ -141,8 +141,7 @@ test("a sign-in that expired and was renewed", async (r) => {
   eq(r.brains.of("alice"), ["one"]);
 });
 test("a turn never goes to a sign-in that is newer than its Codex process", async (r) => {
-  r.status = 503; await r.turn("s1", "t1", "user", "alice's"); r.status = 200;
-  await Bun.sleep(1_100);
+  r.status = 503; await r.turn("s1", "t1", "user", "alice's"); await Bun.sleep(1_100); await r.idle(); r.status = 200;
   r.signIn("bob", 0); await r.later();
   eq([r.brains.stored, r.kept()], [[], []]);
   eq(r.brains.calls.map((c) => c.answered), ['{"stored":false}']);
@@ -337,7 +336,7 @@ test("a turn is dropped when Codex keeps its sign-in in another place", async (r
   r.status = 503; await r.turn("s1", "turn-1", "user", "alice's"); r.status = 200;
   r.config(`mcp_oauth_credentials_store = "file" # x\n${ON}`); r.signIn("bob", 60); await r.later();
   eq([r.brains.calls, r.kept()], [[], []]);
-  await Bun.sleep(2_100); await r.turn("s1", "turn-2", "user", "bob's"); await r.later();
+  await Bun.sleep(4_200); await r.turn("s1", "turn-2", "user", "bob's"); await r.later();
   eq(r.brains.of("bob"), ["bob's"]);
 });
 for (const where of ["user", "project"])
@@ -370,7 +369,7 @@ for (const [what, before] of [["user setting", `${ON}[mcp_servers.brains]\nurl =
     eq(r.kept(), []);
   });
 test("settings that change while a send starts stop it", async (r) => {
-  await r.turn("s1", "turn-1", "user", "one"); await Bun.sleep(1_100);
+  r.status = 503; await r.turn("s1", "turn-1", "user", "one"); await Bun.sleep(1_100); await r.idle(); r.status = 200;
   r.set({ onThread: [join(r.dir, "home", "config.toml"), `${ON}[mcp_servers.brains]\nurl = "x"\n`] });
   await r.hook({ session_id: "x", turn_id: "x", transcript_path: null, hook_event_name: "Stop", last_assistant_message: "x" });
   for (let i = 0; i < 100 && !r.log().includes("not sent"); i++) await Bun.sleep(100);
