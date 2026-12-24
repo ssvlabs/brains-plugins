@@ -525,8 +525,7 @@ find_codex || exit 0
 record "$INPUT"
 if [ "$OTHER" = "0" ] && [ -n "$CODEX_BIN" ] && private_dir && send_due; then
   # Its own process group: Codex stops the group of a hook when the hook ends.
-  set -m
-  ( send_in_background ) </dev/null >/dev/null 2>&1 &
-  set +m
+  # On a busy Mac, bash 3.2 can print an error about that group.
+  { set -m; ( send_in_background ) </dev/null >/dev/null 2>&1 & set +m; } 2>/dev/null
 fi
 exit 0
