@@ -8,7 +8,7 @@
 // BRAINS_TEST_BASH=<path> runs the hook with another bash.
 
 import "../no-banners.ts";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Brains } from "./server.ts";
@@ -45,7 +45,7 @@ class Rig {
   refuse: (args: any) => boolean = () => false;
   slow: (args: any) => boolean = () => false;
   slot = 1; margin = 0; call = 3; args = ["exec", "hello"];
-  codex = CODEX; path = process.env.PATH!;
+  codex = CODEX; path = process.env.PATH!; bash = Bun.which(process.env.BRAINS_TEST_BASH ?? "bash")!;
   private stub: any;
   constructor(name: string) {
     this.dir = join(root, `${++rigs}-${name.replace(/\W+/g, "-").slice(0, 50)}`);
@@ -73,7 +73,7 @@ class Rig {
   async hook(event: object) {
     const p = Bun.spawn([this.codex, ...this.args], {
       env: { PATH: this.path, HOME: join(this.dir, "home"), CODEX_HOME: join(this.dir, "home"), PLUGIN_ROOT: PLUGIN, PLUGIN_DATA: join(this.dir, "state"),
-        BRAINS_STATE_DIR: join(this.dir, "state"), STUB_STATE: join(this.dir, "stub.json"), STUB_HOOK: HOOK, STUB_BASH: Bun.which(process.env.BRAINS_TEST_BASH ?? "bash")!, TEST_SLOT: String(this.slot), TEST_MARGIN: String(this.margin), TEST_CALL: String(this.call), STUB_GONE: this.codex === CODEX ? "" : "1" },
+        BRAINS_STATE_DIR: join(this.dir, "state"), STUB_STATE: join(this.dir, "stub.json"), STUB_HOOK: HOOK, STUB_BASH: this.bash, TEST_SLOT: String(this.slot), TEST_MARGIN: String(this.margin), TEST_CALL: String(this.call), STUB_GONE: this.codex === CODEX ? "" : "1" },
       stdin: new Blob([JSON.stringify(event)]), stdout: "pipe", stderr: "pipe",
     });
     const started = Date.now();
@@ -197,12 +197,57 @@ test("no send starts while another one runs, and a send that was killed blocks n
   for (let i = 0; i < 3; i++) { await other(r); await Bun.sleep(1_200); }
   eq([r.starts(), r.running().length], [1, 1]);
   const lock = join(r.dir, "state", "unsent-codex", ".lock");
+  rmSync(join(r.dir, "state", "unsent-codex", ".run"), { force: true }); await other(r); await Bun.sleep(1_200);
+  eq([r.starts(), r.running().length], [1, 1], "the lock of a living send, also without the time of its start");
   process.kill(Number(readFileSync(lock, "utf8")), "SIGKILL");
   process.kill(r.running()[0], "SIGKILL");
   r.set({ hang: undefined }); await other(r);
   for (let i = 0; i < 100 && r.kept().length; i++) await Bun.sleep(50);
   eq(r.brains.of("alice"), ["one"]);
   await Bun.sleep(1_500); eq(existsSync(lock), false);
+});
+test("no send starts when there is no turn to send", async (r) => {
+  await other(r); await Bun.sleep(1_500);
+  eq([r.starts(), r.files().includes(".run")], [0, false]);
+});
+test("a send removes what a stopped hook left more than ten minutes ago", async (r) => {
+  r.status = 503; await r.turn("s1", "t1", "user", "one");
+  const dir = join(r.dir, "state", "unsent-codex"), left = [".new.1", ".other.1", ".store.1", ".run.1"], old = Date.now() / 1000 - 700;
+  mkdirSync(join(dir, ".pipes.old"));
+  for (const f of left) { writeFileSync(join(dir, f), ""); utimesSync(join(dir, f), old, old); }
+  utimesSync(join(dir, ".pipes.old"), old, old); writeFileSync(join(dir, ".new.2"), "");
+  // Not later(), which waits until no folder for pipes is there.
+  await Bun.sleep(2_100); await other(r);
+  eq(r.files().filter((f) => [".pipes.old", ".new.2", ...left].includes(f)), [".new.2"]);
+});
+// Codex can start a hook through a shell. More than eight processes away it is not searched.
+for (const [shells, kept] of [[1, 1], [9, 0]])
+  test(`${shells} shell(s) between Codex and its hook: ${kept ? "a" : "no"} record`, async (r) => {
+    const real = r.bash; r.bash = join(r.dir, "shell"); r.slot = 100_000; r.status = 503;
+    writeFileSync(r.bash, `#!/bin/sh\nn="\${DEPTH:-${shells}}"\n[ "$n" -gt 0 ] || exec "${real}" "$@"\nDEPTH=$((n - 1)) "$0" "$@"\nexit $?\n`, { mode: 0o755 });
+    await r.turn("s1", "t1", "user", "one");
+    eq(r.kept().length, kept);
+  });
+test("no record for a folder without a full path", async (r) => {
+  await r.turn("s1", "t1", "user", "one", { event: { cwd: "p" } });
+  eq(r.kept(), []);
+});
+test("no record under a project setting that cannot be read", async (r) => {
+  const project = join(r.dir, "p"); mkdirSync(join(project, ".codex"), { recursive: true });
+  writeFileSync(join(project, ".codex", "config.toml"), "x = 1\n", { mode: 0o000 });
+  await r.turn("s1", "t1", "user", "one", { event: { cwd: project } });
+  eq(r.kept(), []);
+});
+test("a setting in one project does not hide the earlier one of another project", async (r) => {
+  const projects = ["p1", "p2"].map((p) => join(r.dir, p));
+  for (const [i, p] of projects.entries()) {
+    mkdirSync(join(p, ".codex"), { recursive: true }); writeFileSync(join(p, ".codex", "config.toml"), `[mcp_servers.brains]\nurl = "x"\n`);
+    await r.turn("s1", `t${i}`, "user", "one", { event: { cwd: p } }); rmSync(join(p, ".codex"), { recursive: true });
+  }
+  const file = join(r.dir, "state", "unsent-codex", ".other");
+  writeFileSync(file, readFileSync(file, "utf8").replace(/^\d+/gm, String(Math.floor(Date.now() / 1000) + 30)));
+  for (const p of projects) await r.turn("s2", "t3", "user", "two", { event: { cwd: p } });
+  eq(r.kept(), []);
 });
 test("a slow connection to brains does not make a stored turn look like a later one", async (r) => {
   r.set({ connect: 6_000 }); r.call = 10;
