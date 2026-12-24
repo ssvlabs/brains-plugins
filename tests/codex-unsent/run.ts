@@ -8,7 +8,7 @@
 // BRAINS_TEST_BASH=<path> runs the hook with another bash.
 
 import "../no-banners.ts";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Brains } from "./server.ts";
@@ -313,6 +313,17 @@ test("a text that is not the turn's is never sent", async (r) => {
   r.write("s1", { type: "task_started", turn_id: "t2" }, { type: "user_message", message: "real" });   // the next turn
   await r.later();
   eq([r.brains.calls, r.kept().length], [[], 1]);
+});
+test("a turn whose text cannot be found is given up after some sends, also when nothing else is stored", async (r) => {
+  r.refuse = () => true;
+  for (let i = 0; i < 6; i++) await r.turn("s1", `t${i}`, "user", `real ${i}`, { shown: "fake" });
+  await r.turn("s2", "good", "user", "good");
+  await r.later();
+  eq([r.kept().length, r.kept().filter((n) => n.startsWith("0-")).length], [7, 1], "only the refused call costs no try");
+  const dir = join(r.dir, "state", "unsent-codex");
+  for (const n of r.kept()) if (!n.startsWith("0-")) renameSync(join(dir, n), join(dir, n.replace(/^\d/, "9")));
+  await r.later();
+  eq([r.kept().map((n) => n[0]), r.brains.stored], [["0"], []]);
 });
 test("a turn that always fails does not hold back the others, and goes in the end", async (r) => {
   r.refuse = (a) => a.content === "bad";

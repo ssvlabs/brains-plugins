@@ -446,6 +446,7 @@ send_all() {  # directory for the pipes
       3|5) [ "$result" = "5" ] || failed="$failed ${f##*/}"; streak=$((streak + 1))
          [ "$i" -gt 0 ] || [ "$skip" -le 1 ] ||
            files=("$f" "${files[@]:$skip}" "${files[@]:1:$((skip - 1))}") ;;
+      6) retry_later "${f##*/}" ;;   # says nothing about the server, so it always costs a try
       *) ;;   # too young
     esac
     i=$((i + 1)); left=$((left - 1))
@@ -462,7 +463,8 @@ send_all() {  # directory for the pipes
 }
 
 # 0 stored, 1 refused by the server, 2 not a turn of this sign-in or not readable,
-# 3 failed, 4 too young, 5 the settings of its folder cannot be read, which costs no try.
+# 3 failed, 4 too young, 5 the settings of its folder cannot be read, which costs no try,
+# 6 its text is not in the session file.
 try_turn() {  # record; uses THREAD
   local turn session role sha len at since store cwd file now
   [ -f "$1" ] && [ ! -L "$1" ] || return 4
@@ -473,7 +475,7 @@ try_turn() {  # record; uses THREAD
   [ "$store" = "$(sign_in_store)" ] || return 2
   own_brains "$cwd" "$file"
   case "$?" in 1) return 2 ;; 2) return 5 ;; esac
-  read_text "$turn" "$role" "$sha" "$len" "$file" || return 3
+  read_text "$turn" "$role" "$sha" "$len" "$file" || return 6
   now=$(date +%s)   # the server finds the first copy by the time of the turn
   call mcpServer/tool/call < <(printf '%s' "$TEXT" | jq -c --arg t "$THREAD" --arg s "$session" --arg r "$role" --arg id "$turn:$role:$sha" \
     --argjson age "$((now - at))" --argjson client "$((now - since + MARGIN_SECONDS))" \
