@@ -11,7 +11,8 @@
 #   unsent-codex/<tries>-<ms>-<pid>   one turn: turn id, session, role, hash, length,
 #                                     time, start of the Codex process, where Codex
 #                                     keeps its sign-in, folder, transcript
-#   unsent-codex/.run-<n>             a send was started in this ten-minute slot
+#   unsent-codex/.run                 when the last send started
+#   unsent-codex/.lock                the pid of the send that runs now
 #   unsent-codex/.skip                where the next send goes on, after one that stored nothing
 #   unsent-codex/.other               where and when a setting last changed the brains server
 #   unsent-codex/.store               where Codex kept its sign-in at the last hook
@@ -24,18 +25,21 @@
 #       sender asks Codex for that again. When they are off, the records are deleted.
 #   C3. A turn goes only to the account that made it. The server stores it only when the
 #       sign-in is older than the Codex process that made it, because a newer one can be
-#       another account's. A turn is not recorded while a setting of the user or of the
-#       project changes the brains server, nor later by a Codex process from that time. The
-#       sender does not start while the user's settings do that, and drops a turn when the
-#       place of the sign-in changed or when Codex uses other brains settings in its folder.
+#       another account's. Nothing here can tell whether it is, so a new sign-in to the same
+#       account loses the unsent turns too. A turn is not recorded while a setting of the
+#       user or of the project changes the brains server, nor later by a Codex process from
+#       that time. The sender does not start while the user's settings do that, and drops a
+#       turn when the place of the sign-in changed or when Codex uses other brains settings
+#       in its folder.
 #   C4. Nothing here delays the turn or prints: the send runs in the background.
 set -u
 
 KEEP_DAYS=7
-SLOT_SECONDS=600    # one send in this time
-MIN_AGE=60          # the first request of a younger turn can still be in progress
+SLOT_SECONDS=600    # from one start of a send to the next
+MIN_AGE=60          # the server refuses a younger turn: its first request can still arrive
 RUN_SECONDS=45
 CALL_SECONDS=20
+CONNECT_SECONDS=10
 MARGIN_SECONDS=70   # longer than one send, so a sign-in during it is never the older one
 MAX_TRIES=9         # one digit, because the name sorts by it
 CAPTURE_KEY="hooks/codex-capture-hooks.json"
@@ -75,10 +79,33 @@ capture_on() {
 changes_brains() {  # config file
   [ -r "$1" ] || return 0
   env LC_ALL=C awk '
-    /^[ \t]*#/ { next }
-    /^[ \t]*\[/ { at = $0; key = "" }
-    !/^[ \t]*\[/ { key = $0; if (key !~ /^[^=]*mcp_servers[ \t"\047]*=/) sub(/=.*/, "", key) }
-    { path = at " " key }
+    # Keeps in depth and quote whether a list, a table or a text goes on in the next line.
+    function scan(s,   i, c) {
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (quote != "") {
+          if (c == "\\" && index(quote, "\"")) i++
+          else if (substr(s, i, length(quote)) == quote) { i += length(quote) - 1; quote = "" }
+        } else if (c == "#") break
+        else if (c == "\"" || c == "\047") {
+          quote = (substr(s, i, 3) == c c c) ? c c c : c
+          i += length(quote) - 1
+        } else if (c == "[" || c == "{") depth++
+        else if ((c == "]" || c == "}") && depth > 0) depth--
+      }
+      if (length(quote) == 1) quote = ""
+    }
+    {
+      if (depth > 0 || quote != "") { key = whole ? "mcp_servers " $0 : ""; scan($0) }
+      else if (/^[ \t]*#/) next
+      else if (/^[ \t]*\[/) { at = $0; key = "" }
+      else {
+        key = $0; whole = (key ~ /^[^=]*mcp_servers[ \t"\047]*=/)
+        if (!whole) sub(/=.*/, "", key)
+        scan($0)
+      }
+      path = at " " key
+    }
     path ~ /mcp_servers.*[^A-Za-z0-9_-]brains([^A-Za-z0-9_-]|$)/ && path !~ /brains["\047 \t]*\.[ \t]*tools/ { found = 1 }
     END { exit !found }' "$1" 2>/dev/null
 }
@@ -141,7 +168,37 @@ see_settings() {
     ( umask 077; printf '%s' "$store" >"$DIR/.store.$$" && mv -f "$DIR/.store.$$" "$DIR/.store" ) 2>/dev/null
 }
 
-# The Codex process that runs this hook. Sets CODEX_BIN and CODEX_SECONDS, its age.
+# True when a process has its own profile or server settings. In the line that ps shows, the
+# prompt looks the same as an option, so such a line is looked at again argument by argument.
+own_settings() {  # pid
+  local arg last read_args
+  ps -ww -o args= -p "$1" 2>/dev/null | grep -qE -e 'mcp_servers|mcp_oauth|--profile|[[:space:]]-p' || return 1
+  read_args=no; last=""
+  while IFS= read -r -d '' arg; do
+    if [ "$read_args" = "no" ]; then read_args=yes; continue; fi   # the program itself
+    case "$last" in -c|--config) case "$arg" in *mcp_servers*|*mcp_oauth*) return 0 ;; esac ;; esac
+    case "$arg" in
+      --) return 1 ;;
+      -p*|--profile|--profile=*) return 0 ;;
+      -c*mcp_servers*|-c*mcp_oauth*|--config=*mcp_servers*|--config=*mcp_oauth*) return 0 ;;
+    esac
+    last="$arg"
+  done < <(process_args "$1")
+  [ "$read_args" = "no" ]   # when they cannot be read, the option can be real
+}
+
+process_args() {  # pid; each argument ends with a NUL
+  if [ -r "/proc/$1/cmdline" ]; then cat "/proc/$1/cmdline"; return; fi
+  # macOS: sysctl KERN_PROCARGS2 gives the count, the path of the program and the arguments.
+  perl -e 'my $b = "\0" x 1048576; my $n = pack("Q", length $b);
+    syscall(202, pack("i3", 1, 49, $ARGV[0]), 3, $b, $n, 0, 0) == 0 or exit 1;
+    my ($count, $rest) = unpack("i a*", substr($b, 0, unpack("Q", $n)));
+    $rest =~ s/^[^\0]*\0+//;
+    print map { "$_\0" } (split /\0/, $rest, $count + 1)[0 .. $count - 1]' "$1" 2>/dev/null
+}
+
+# The Codex process that runs this hook. Sets CODEX_SECONDS, its age, and CODEX_BIN, which is
+# empty when there is no program to send with.
 find_codex() {
   local pid n line time name
   pid="$PPID"; n=0
@@ -150,14 +207,15 @@ find_codex() {
     read -r ppid time name <<<"$line"
     case "${name##*/}" in
       codex|codex-*)
-        # With its own profile or server settings, this process can use another sign-in
-        # than the one that a new process finds.
-        ! ps -ww -o args= -p "$pid" 2>/dev/null | grep -qE -e 'mcp_servers|mcp_oauth|--profile|[[:space:]]-p' || return 1
+        # Such a process can use another sign-in than the one that a new process finds.
+        ! own_settings "$pid" || return 1
         CODEX_SECONDS=$(printf '%s' "$time" | awk -F'[-:]' '{ s = $NF + 60 * $(NF-1); if (NF > 2) s += 3600 * $(NF-2); if (NF > 3) s += 86400 * $1; print s }')
         CODEX_BIN=$(readlink "/proc/$pid/exe" 2>/dev/null)
+        CODEX_BIN="${CODEX_BIN% (deleted)}"   # an upgrade replaced the file
         [ -n "$CODEX_BIN" ] || CODEX_BIN="$name"
-        case "$CODEX_BIN" in /*) ;; *) CODEX_BIN=$(command -v codex) ;; esac
-        [ -x "$CODEX_BIN" ] && [ -n "$CODEX_SECONDS" ]
+        case "$CODEX_BIN" in /*) ;; *) CODEX_BIN="" ;; esac
+        [ -x "$CODEX_BIN" ] || CODEX_BIN=$(command -v codex)
+        [ -n "$CODEX_SECONDS" ]
         return ;;
     esac
     pid="$ppid"; n=$((n + 1))
@@ -191,9 +249,18 @@ record() {  # hook input; the text stays out of every argument list
       mv -f "$DIR/.new.$$" "$DIR/0-$ms-$$" ) 2>/dev/null
 }
 
-# True when a record is old enough and no other hook started a send in this slot.
+# The time decides, and not a clock slot: two hooks on both sides of a slot's end would
+# both send.
+send_allowed() {
+  local now last
+  now=$(date +%s); last=$(cat "$DIR/.run" 2>/dev/null)
+  case "$last" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$last" -gt "$now" ] || [ $((now - last)) -ge "$SLOT_SECONDS" ]   # later than now: the clock was set back
+}
+
+# True when a record is old enough and the last send started long enough ago.
 send_due() {
-  local now f ms due old
+  local now f ms due
   now=$(date +%s); due=1
   for f in "$DIR"/[0-9]-[0-9]*; do
     [ -f "$f" ] || continue
@@ -202,14 +269,29 @@ send_due() {
     if [ $((ms / 1000)) -lt $((now - KEEP_DAYS * 86400)) ]; then rm -f "$f"
     elif [ $((ms / 1000)) -le $((now - MIN_AGE)) ]; then due=0; fi
   done
-  [ "$due" -eq 0 ] || return 1
-  find "$DIR" -maxdepth 1 \( -name '.pipes.*' -o -name '.new.*' -o -name '.other.*' -o -name '.store.*' \) -mmin +10 -exec rm -rf {} + 2>/dev/null
-  old=$(find "$DIR" -maxdepth 1 -name '.run-*' ! -name ".run-$((now / SLOT_SECONDS))" 2>/dev/null)
-  ( umask 077; set -C; : >"$DIR/.run-$((now / SLOT_SECONDS))" ) 2>/dev/null || return 1
-  [ -z "$old" ] || printf '%s\n' "$old" | while IFS= read -r f; do rm -f "$f"; done
+  [ "$due" -eq 0 ] && send_allowed || return 1
+  find "$DIR" -maxdepth 1 \( -name '.pipes.*' -o -name '.new.*' -o -name '.other.*' -o -name '.store.*' -o -name '.run.*' \) -mmin +10 -exec rm -rf {} + 2>/dev/null
+  return 0
 }
 
 # ----------------------------------------------------------------- the sender
+# One send at a time, also after a sleep of the computer during one. The lock has the pid of
+# the background shell; one whose process is gone is replaced.
+lock_send() {
+  local n
+  # shellcheck source=lib/brains-credential.sh
+  . "$HOOK_DIR/lib/brains-credential.sh" || return 1   # only for _brains_make_once
+  _unsent_pid=$(exec sh -c 'echo "$PPID"')
+  [ -n "$_unsent_pid" ] || return 1
+  for n in 1 2 3; do
+    if _brains_make_once "$DIR/.lock" "$_unsent_pid"; then return 0; fi
+    _unsent_abandoned "$DIR/.lock" || return 1
+    _unsent_break "$DIR/.lock"
+  done
+  return 1
+}
+unlock_send() { [ "$(_unsent_holder "$DIR/.lock")" != "$_unsent_pid" ] || rm -f "$DIR/.lock"; }
+
 # Sets TEXT to the turn's text from the Codex session file. The lines of one turn start
 # at the first one with its id and end where the next turn starts.
 read_text() {  # turn id, role, hash, length, transcript
@@ -253,6 +335,17 @@ call() {  # method; params on stdin
     return 0
   done
   return 1
+}
+
+# Waits for Codex's connection to brains. Otherwise the first call waits for it, and the turn
+# in it looks later than it is by that time, so the server does not find its first copy.
+wait_for_brains() {
+  local line until
+  until=$((SECONDS + CONNECT_SECONDS))
+  while [ "$SECONDS" -lt "$until" ] && IFS= read -r -t "$CONNECT_SECONDS" line <&4; do
+    case "$line" in *'"mcpServer/startupStatus/updated"'*) ;; *) continue ;; esac
+    case "$(printf '%s' "$line" | jq -r '.params | select(.name == "brains") | .status' 2>/dev/null)" in ''|starting) ;; *) return 0 ;; esac
+  done
 }
 
 # Sets BRAINS_AT to a hash of the brains settings that Codex uses in a folder. ANSWER
@@ -324,6 +417,7 @@ send_all() {  # directory for the pipes
   # Again, because the settings can have changed before Codex read them.
   if changes_brains "$CONFIG"; then log "not sent: the settings changed the brains server"; return 0; fi
 
+  wait_for_brains
   sent=0; refused=0; other=0; streak=0; failed=""
   # After a run in which nothing was stored, the first turn is a probe. When it fails
   # again, go on with the turn that the last run did not reach.
@@ -370,6 +464,7 @@ try_turn() {  # record; uses THREAD
   own_brains "$cwd" "$file"
   case "$?" in 1) return 2 ;; 2) return 5 ;; esac
   read_text "$turn" "$role" "$sha" "$len" "$file" || return 3
+  now=$(date +%s)   # the server finds the first copy by the time of the turn
   call mcpServer/tool/call < <(printf '%s' "$TEXT" | jq -c --arg t "$THREAD" --arg s "$session" --arg r "$role" --arg id "$turn:$role:$sha" \
     --argjson age "$((now - at))" --argjson client "$((now - since + MARGIN_SECONDS))" \
     '{threadId: $t, server: "brains", tool: "ingest_chat_turn", arguments:
@@ -390,11 +485,15 @@ send_in_background() {
   local tmp
   trap '' PIPE HUP
   APP_PID=""
-  tmp=$(umask 077; mktemp -d "$DIR/.pipes.XXXXXX") || return 0
+  lock_send || return 0
+  # Again, because another hook can have sent since this one looked.
+  if ! send_allowed || ! ( umask 077; date +%s >"$DIR/.run.$$" && mv -f "$DIR/.run.$$" "$DIR/.run" ) 2>/dev/null ||
+     ! tmp=$(umask 077; mktemp -d "$DIR/.pipes.XXXXXX"); then unlock_send; return 0; fi
   SECONDS=0
   send_all "$tmp" || log "codex app-server did not answer: the unsent turns stay"
   exec 3>&- 4<&-
   [ -z "$APP_PID" ] || { sleep 1; kill "$APP_PID"; } 2>/dev/null
+  unlock_send
   rm -rf "$tmp"
 }
 
@@ -412,7 +511,7 @@ if [ "${1:-}" = "start" ]; then
 fi
 find_codex || exit 0
 record "$INPUT"
-if [ "$OTHER" = "0" ] && private_dir && send_due; then
+if [ "$OTHER" = "0" ] && [ -n "$CODEX_BIN" ] && private_dir && send_due; then
   # Its own process group: Codex stops the group of a hook when the hook ends.
   set -m
   ( send_in_background ) </dev/null >/dev/null 2>&1 &

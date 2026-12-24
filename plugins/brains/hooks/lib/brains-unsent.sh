@@ -166,7 +166,7 @@ _unsent_abandoned() {  # lock file
   # Small systems have no ps that takes these options. When nothing names the
   # program, the age decides: a lock that stays for ever loses each later turn.
   args=$({ tr '\0' ' ' <"/proc/$pid/cmdline" || ps -ww -o args= -p "$pid"; } 2>/dev/null)
-  case "$args" in *brains-turn.sh*) return 1 ;; esac
+  case "$args" in *brains-turn.sh*|*brains-codex-unsent.sh*) return 1 ;; esac
 }
 
 # One hook at a time looks again and removes it. Without this, a slow hook that saw

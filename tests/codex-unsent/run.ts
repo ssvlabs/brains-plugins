@@ -20,7 +20,7 @@ const HOOK = join(PLUGIN, "hooks", "brains-codex-unsent.sh");
 {
   // The waits are for a real day; nothing else differs.
   let s = readFileSync(HOOK, "utf8");
-  for (const [a, b] of [["\nMIN_AGE=60 ", "\nMIN_AGE=1 "], ["\nMARGIN_SECONDS=70 ", "\nMARGIN_SECONDS=0 "], ["\nSLOT_SECONDS=600 ", "\nSLOT_SECONDS=${TEST_SLOT:-1} "], ["\nRUN_SECONDS=45\n", "\nRUN_SECONDS=8\n"], ["\nCALL_SECONDS=20\n", "\nCALL_SECONDS=3\n"]]) {
+  for (const [a, b] of [["\nMIN_AGE=60 ", "\nMIN_AGE=1 "], ["\nMARGIN_SECONDS=70 ", "\nMARGIN_SECONDS=${TEST_MARGIN:-0} "], ["\nSLOT_SECONDS=600 ", "\nSLOT_SECONDS=${TEST_SLOT:-1} "], ["\nRUN_SECONDS=45\n", "\nRUN_SECONDS=8\n"], ["\nCALL_SECONDS=20\n", "\nCALL_SECONDS=${TEST_CALL:-3}\n"]]) {
     if (s.split(a).length !== 2) throw new Error(`${JSON.stringify(a)} moved; update this suite`);
     s = s.replace(a, b);
   }
@@ -31,6 +31,8 @@ mkdirSync(join(root, "bin"));
 {
   const p = Bun.spawnSync([process.execPath, "build", "--compile", join(import.meta.dir, "stub-codex.ts"), "--outfile", CODEX], { stdout: "ignore", stderr: "pipe" });
   if (p.exitCode !== 0) throw new Error(`cannot build the stub: ${p.stderr}`);
+  // macOS checks a new program for some seconds at its first start.
+  Bun.spawnSync([CODEX], { env: { PATH: process.env.PATH!, STUB_HOOK: "/dev/null" }, stdin: "ignore" });
 }
 
 const CAPTURE = (event: string) => `[hooks.state."brains@brains:hooks/codex-capture-hooks.json:${event}:0:0"]\n`;
@@ -42,7 +44,8 @@ class Rig {
   status = 200;
   refuse: (args: any) => boolean = () => false;
   slow: (args: any) => boolean = () => false;
-  slot = 1; args = ["exec", "hello"];
+  slot = 1; margin = 0; call = 3; args = ["exec", "hello"];
+  codex = CODEX; path = process.env.PATH!;
   private stub: any;
   constructor(name: string) {
     this.dir = join(root, `${++rigs}-${name.replace(/\W+/g, "-").slice(0, 50)}`);
@@ -68,9 +71,9 @@ class Rig {
     writeFileSync(this.transcript(session), old + payloads.map((payload) => `${JSON.stringify({ timestamp: "t", type: "x", payload })}\n`).join(""));
   }
   async hook(event: object) {
-    const p = Bun.spawn([CODEX, ...this.args], {
-      env: { PATH: process.env.PATH!, HOME: join(this.dir, "home"), CODEX_HOME: join(this.dir, "home"), PLUGIN_ROOT: PLUGIN, PLUGIN_DATA: join(this.dir, "state"),
-        BRAINS_STATE_DIR: join(this.dir, "state"), STUB_STATE: join(this.dir, "stub.json"), STUB_HOOK: HOOK, STUB_BASH: process.env.BRAINS_TEST_BASH ?? "bash", TEST_SLOT: String(this.slot) },
+    const p = Bun.spawn([this.codex, ...this.args], {
+      env: { PATH: this.path, HOME: join(this.dir, "home"), CODEX_HOME: join(this.dir, "home"), PLUGIN_ROOT: PLUGIN, PLUGIN_DATA: join(this.dir, "state"),
+        BRAINS_STATE_DIR: join(this.dir, "state"), STUB_STATE: join(this.dir, "stub.json"), STUB_HOOK: HOOK, STUB_BASH: Bun.which(process.env.BRAINS_TEST_BASH ?? "bash")!, TEST_SLOT: String(this.slot), TEST_MARGIN: String(this.margin), TEST_CALL: String(this.call), STUB_GONE: this.codex === CODEX ? "" : "1" },
       stdin: new Blob([JSON.stringify(event)]), stdout: "pipe", stderr: "pipe",
     });
     const started = Date.now();
@@ -133,7 +136,7 @@ test("the turns stay while the server is away, and go when it is back", async (r
   await r.later();
   eq([r.brains.of("alice"), r.kept()], [["one", "two"], []]);
 });
-test("a sign-in that expired and was renewed", async (r) => {
+test("a sign-in that expired, and that Codex then refreshed", async (r) => {
   r.set({ signIn: null });
   await r.turn("s1", "t1", "user", "one"); await r.later();
   eq(r.kept().length, 1);
@@ -148,20 +151,71 @@ test("a turn never goes to a sign-in that is newer than its Codex process", asyn
   r.signIn("alice", 0); await r.later();
   eq(r.brains.stored, []);
 });
+// The server cannot know that the account is the same, so it takes the safe side.
+test("a new sign-in, also to the same account, loses the unsent turns from before it", async (r) => {
+  r.set({ signIn: null });
+  await r.turn("s1", "t1", "user", "one"); await Bun.sleep(1_100); await r.idle();
+  r.signIn("alice", 0); await r.later();
+  eq([r.brains.stored, r.kept()], [[], []]);
+});
+test("a sign-in from shortly before the Codex process is refused, because the ages have a margin", async (r) => {
+  r.margin = 70; r.status = 503;
+  await r.turn("s1", "t1", "user", "one"); await r.later(); r.status = 200;
+  r.signIn("bob", 1); await r.later();
+  eq([r.brains.stored, r.brains.calls.map((c) => c.answered), r.kept()], [[], ['{"stored":false}'], []]);
+  const { args } = r.brains.calls[0];
+  eq(args.client_age_seconds >= args.age_seconds + 70, true, JSON.stringify(args));
+  r.signIn("alice", 3); await r.turn("s1", "t2", "user", "two"); await r.later();
+  eq(r.brains.of("alice"), ["two"]);
+});
+test("the margin is longer than one send", async () => {
+  const s = readFileSync(resolve(import.meta.dir, "../../plugins/brains/hooks/brains-codex-unsent.sh"), "utf8");
+  const n = (name: string) => Number(new RegExp(`^${name}=(\\d+)`, "m").exec(s)![1]);
+  eq(n("MARGIN_SECONDS") >= n("RUN_SECONDS") + n("CALL_SECONDS"), true);
+});
 test("the ages that the server gets", async (r) => {
   await r.turn("s1", "t1", "user", "one"); await r.later();
   const { args } = r.brains.calls[0];
   eq(args.client_age_seconds >= args.age_seconds && args.age_seconds >= 1 && args.client_age_seconds < 60, true, JSON.stringify(args));
   eq([args.session_id, args.role, args.client, args.turn_id.startsWith("t1:user:")], ["s1", "user", "codex", true]);
 });
-test("two sessions at the same time, and one send for one slot", async (r) => {
+const other = (r: Rig) => r.hook({ session_id: "x", turn_id: `x${Date.now()}`, transcript_path: null, hook_event_name: "Stop", last_assistant_message: "x" });
+test("two sends are never closer than the limit, wherever the clock stands", async (r) => {
+  r.status = 503; await r.turn("s1", "t1", "user", "one"); await Bun.sleep(1_100);
+  r.slot = 8;
+  await Bun.sleep((15_000 - (Date.now() % 8_000)) % 8_000);   // one second before a multiple of the limit
+  const before = r.starts();
+  await other(r); await Bun.sleep(1_500); await r.idle(); await other(r); await Bun.sleep(1_500); await r.idle();
+  eq(r.starts() - before, 1);
+  await Bun.sleep(6_000); await other(r); await Bun.sleep(1_500); await r.idle();
+  eq(r.starts() - before, 2, "after the limit");
+});
+test("no send starts while another one runs, and a send that was killed blocks none", async (r) => {
+  r.set({ hang: "initialize" }); r.call = 30;
+  await r.turn("s1", "t1", "user", "one"); await Bun.sleep(1_100);
+  for (let i = 0; i < 3; i++) { await other(r); await Bun.sleep(1_200); }
+  eq([r.starts(), r.running().length], [1, 1]);
+  const lock = join(r.dir, "state", "unsent-codex", ".lock");
+  process.kill(Number(readFileSync(lock, "utf8")), "SIGKILL");
+  process.kill(r.running()[0], "SIGKILL");
+  r.set({ hang: undefined }); await other(r);
+  for (let i = 0; i < 100 && r.kept().length; i++) await Bun.sleep(50);
+  eq(r.brains.of("alice"), ["one"]);
+  await Bun.sleep(1_500); eq(existsSync(lock), false);
+});
+test("a slow connection to brains does not make a stored turn look like a later one", async (r) => {
+  r.set({ connect: 6_000 }); r.call = 10;
+  await r.turn("s1", "t1", "user", "one", { first: true }); await r.later();
+  eq([r.brains.of("alice"), r.kept()], [["one"], []]);
+});
+test("two sessions at the same time, and one send for all their hooks", async (r) => {
   r.status = 503;
   await Promise.all(["s1", "s2"].flatMap((s) => [r.turn(s, `${s}a`, "user", `${s} one`), r.turn(s, `${s}b`, "user", `${s} two`)]));
   await Bun.sleep(2_100);
   await r.idle();
   r.status = 200;
   const before = r.starts();
-  r.slot = 100_000;
+  r.slot = 100_000; rmSync(join(r.dir, "state", "unsent-codex", ".run"), { force: true });
   await Promise.all([1, 2, 3, 4].map((n) => r.hook({ session_id: "x", turn_id: `x${n}`, transcript_path: null, hook_event_name: "Stop", last_assistant_message: "x" })));
   await Bun.sleep(4_000); await r.idle();
   eq(r.starts() - before, 1);
@@ -208,11 +262,28 @@ for (const [why, event] of [
   await r.turn("s1", "t1", "user", "one", { event });
   eq(r.kept(), []);
 });
-for (const args of [["-p", "work"], ["--profile=work"], ["-c", "mcp_servers.brains.bearer_token_env_var=X"]])
-  test(`no record under a Codex with its own ${args[0]} setting`, async (r) => {
+for (const args of [["-p", "work"], ["-pwork"], ["--profile", "work"], ["--profile=work"], ["-c", "mcp_servers.brains.bearer_token_env_var=X"],
+  ["-cmcp_servers.brains.enabled=false"], ["exec", "hello", "--config=mcp_oauth_credentials_store=\"file\""], ["--config", "mcp_servers.brains.url=\"x\""]])
+  test(`no record under a Codex with its own setting: ${args.join(" ")}`, async (r) => {
     r.args = args; await r.turn("s1", "t1", "user", "one");
     eq(r.kept(), []);
   });
+
+for (const args of [["exec", "run mkdir -p build, then\n -p and --profile x in mcp_servers and mcp_oauth"], ["-c", "model=\"x\"", "say -c mcp_servers.brains.url=x"], ["exec", "--", "-p"]])
+  test(`a turn is recorded when only the prompt looks like a setting: ${JSON.stringify(args)}`, async (r) => {
+    r.args = args; await r.turn("s1", "t1", "user", "one");
+    eq(r.kept().length, 1);
+  });
+test("a Codex that was replaced while it runs still records and sends", async (r) => {
+  const gone = () => { mkdirSync(join(r.dir, "old"), { recursive: true }); r.codex = join(r.dir, "old", "codex"); cpSync(CODEX, r.codex); };
+  r.path = process.env.PATH!.split(":").filter((d) => !existsSync(join(d, "codex"))).join(":");
+  gone(); await r.turn("s1", "t1", "user", "one");
+  eq([existsSync(r.codex), r.kept().length], [false, 1], "with no other codex");
+  await Bun.sleep(1_100); gone(); await r.turn("s1", "t2", "user", "two");
+  eq([r.kept().length, r.starts()], [2, 0], "nothing to send with");
+  r.path = `${join(root, "bin")}:${process.env.PATH}`; gone(); await r.later();
+  eq(r.brains.of("alice"), ["one", "two"]);
+});
 
 test("no text on disk, and only the user can read the records", async (r) => {
   r.status = 503;
@@ -304,12 +375,18 @@ for (const [where, setting, kept] of [
   ["project", `mcp_oauth_credentials_store = "file"\n`, 0], ["user", `[mcp_servers.brains-stage]\nurl = "x"\n[mcp_servers.my_brains]\nurl = "x"\n`, 1],
   ["user", `[plugins."brains@brains".mcp_servers.brains.tools.search]\napproval_mode = "approve"\n`, 1],
   ["project", `[mcp_servers.other]\ncommand = "/home/x/brains/run"\n# mcp_servers.brains\n[features]\nx = true\n`, 1],
+  ["user", `[mcp_servers.fs]\ncommand = "npx"\nargs = [ # ]\n  "-y", # it's "\n  "/home/x/brains",\n  ["[mcp_servers.brains]"],\n]\nenabled = true\n`, 1],
+  ["user", `[mcp_servers.fs]\nnote = """\n[mcp_servers.brains] \\""" "\n"""\ntext = \'\'\'\n/home/x/brains \\\'\'\'\n`, 1],
+  ["user", `[mcp_servers.fs]\nargs = [\n  "a]", \']\', "\\"]",\n]\n[mcp_servers.brains]\nurl = "x"\n`, 0],
+  ["project", `x = """a"""\ny = ""\nz = "#["\nmcp_servers.brains.enabled = false\n`, 0],
+  ["project", `mcp_servers = { fs = { args = [\n"a"] }, brains = { url = "x" } }\n`, 0],
 ] as const) test(`${kept ? "a" : "no"} record with this ${where} setting: ${setting.replaceAll("\n", " ")}`, async (r) => {
   const cwd = join(r.dir, "p", "sub"); mkdirSync(cwd, { recursive: true });
   if (where === "user") r.config(`${ON}${setting}`);
   else { mkdirSync(join(r.dir, "p", ".codex")); writeFileSync(join(r.dir, "p", ".codex", "config.toml"), setting); }
   await r.turn("s1", "turn-1", "user", "one", { event: { cwd } });
   eq(r.kept().length, kept);
+  if (kept) { await r.later(); eq(r.brains.of("alice"), ["one"]); }
 });
 test("a call without an answer does not hold back the turns behind it", async (r) => {
   r.slow = (a) => a.content === "slow";

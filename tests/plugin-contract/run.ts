@@ -402,10 +402,11 @@ const CODEX_INSTALL_REGION = [
   "asks no model for a reply and starts none of your other MCP servers, but Codex",
   "does its usual start-up work, such as a connection to the model provider. A",
   "record is deleted when brains confirms the turn, after a week or ten failed",
-  "tries, when the turn is older than your last sign-in to brains, or when a",
-  "capture hook is off. Turns of subagents, of sessions that Codex does not save,",
-  "and of a user or project config that changes the brains server are sent only",
-  "once.",
+  "tries, when a capture hook is off, or when you signed in to brains after that",
+  "Codex session started: brains cannot see that the new sign-in is the same",
+  "account, so it does not take the turn. Turns of subagents, of sessions that Codex",
+  "does not save, and of a profile, option, user or project config that can change",
+  "the brains server are sent only once.",
   "",
   // Capture rides the MCP connection, keychain included; only the inbox script
   // reads Codex's credentials file, so only the inbox depends on the store.

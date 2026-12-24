@@ -6,6 +6,7 @@ export class Brains {
   stored: Turn[] = [];
   calls: { args: any; account: string; answered: string }[] = [];
   knowsIds = true;
+  minAge = 1;   // 60 on the real server; the suites make the hook's own wait 1 second
 
   /** The text of the tool's answer, or an Error for a tool error. */
   call(signIn: { account: string; since: number }, args: any): string | Error {
@@ -18,13 +19,14 @@ export class Brains {
     const again = args.turn_id !== undefined;
     if (again && !this.knowsIds) return new Error("invalid arguments for ingest_chat_turn: unknown argument turn_id");
     if (again && !(Number.isInteger(args.age_seconds) && Number.isInteger(args.client_age_seconds))) return new Error("turn_id needs both ages");
+    if (again && args.age_seconds < this.minAge) return new Error("sent again too early");
     const age = (Date.now() - since) / 1000;
     if (again && age < Math.max(args.age_seconds, args.client_age_seconds)) return '{"stored":false}';
     const at = Date.now() - (again ? args.age_seconds * 1000 : 0);
     const mine = this.stored.filter((t) => t.account === account && t.session === args.session_id);
     if (again) {
       if (mine.some((t) => t.id === args.turn_id)) return '{"stored":true}';
-      const first = mine.find((t) => !t.id && t.role === args.role && t.content.trim() === args.content.trim() && Math.abs(t.at - at) < 60_000);
+      const first = mine.find((t) => !t.id && t.role === args.role && t.content.trim() === args.content.trim() && t.at - at >= -5_000 && t.at - at <= 30_000);
       if (first) { first.id = args.turn_id; return '{"stored":true}'; }
     }
     this.stored.push({ account, session: args.session_id, role: args.role, content: args.content, id: args.turn_id, at });
