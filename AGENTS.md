@@ -30,6 +30,7 @@ Bun 1.3.8 (the CI version), Node 22 and jq. The hooks parse with jq; without it 
     bun run tests/inbox-v2/run.ts
     bun run tests/tool-error/run.ts
     bun run tests/credential/run.ts
+    bun run tests/unsent/run.ts
     bash scripts/generated-artifact-guard.sh origin/main
 
 - The guard compares committed history, so it refuses uncommitted changes to tracked files.

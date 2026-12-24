@@ -156,7 +156,27 @@ const CLAUDE_HOOK_EVENTS: Record<string, HookGroup[]> = {
       ],
     },
   ],
+  PostToolUse: [
+    {
+      matcher: "mcp__(plugin_brains_)?brains__.*",
+      hooks: [
+        {
+          type: "command",
+          command: 'BRAINS_STATE_DIR="${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PLUGIN_ROOT}"/hooks/brains-account.sh',
+        },
+      ],
+    },
+  ],
   PostToolUseFailure: [
+    {
+      matcher: "mcp__(plugin_brains_)?brains__.*",
+      hooks: [
+        {
+          type: "command",
+          command: 'BRAINS_STATE_DIR="${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PLUGIN_ROOT}"/hooks/brains-account.sh',
+        },
+      ],
+    },
     {
       matcher: "mcp__brains__.*",
       hooks: [
@@ -509,6 +529,22 @@ const CLAUDE_OPTIONAL_REGION = [
   "",
   "This token is only for capture and the inbox. It is **not** how Claude Code authenticates the",
   "brains tools — that is `" + CLAUDE_MCP_LOGIN + "` above.",
+  "",
+  "### Turns that could not be sent",
+  "",
+  "When brains cannot be reached, the plugin keeps a short note of each turn it could not save and",
+  "sends that turn again with one of your next turns, from the transcript that Claude Code already",
+  "keeps on your machine. The note holds ids, a time, a length and one-way hashes. A small file next to",
+  "the notes holds the full path of that transcript, which usually contains your user name and the name of",
+  "the project folder. There is no chat text and no token in these files, and only your user can read them. A",
+  "note is removed when brains confirms the turn or keeps refusing it, and after a week at the latest.",
+  "",
+  "A turn is sent again only to the brains account that was signed in when you made it. To know that",
+  "account, the plugin asks brains whose sign-in this is when a session starts, after a turn and after a",
+  "brains tool. That question holds no chat text, and the answer is kept in the same folder. A turn you",
+  "make while you are signed out is never saved. A note stays when you sign out, so a turn made",
+  "before that goes out if you sign in to the same account again within the week. To stop that,",
+  "delete the `unsent` folder in the plugin's data folder.",
 ].join("\n");
 const CLAUDE_MIGRATION_REGION = [
   "### Already installed?",
@@ -3187,7 +3223,7 @@ try {
   // wrapper's parse is exercised rather than bypassed.
   writeFileSync(
     join(bin, "curl"),
-    '#!/bin/sh\n[ "${SLOW_CAPTURE:-}" = "1" ] && sleep 0.2\nprev=""\nfor arg in "$@"; do\n  if [ "$prev" = "-d" ]; then printf \'%s\\n\' "$arg" >> "$CAPTURE_FILE"; fi\n  case "$arg" in\n    http://*|https://*) [ -n "${URL_FILE:-}" ] && printf \'%s\\n\' "$arg" >> "$URL_FILE" ;;\n  esac\n  prev="$arg"\ndone\nprintf \'%s\\n%s\' "${FAKE_BODY:-}" "${FAKE_CODE:-200}"\n',
+    '#!/bin/sh\n[ "${SLOW_CAPTURE:-}" = "1" ] && sleep 0.2\nprev=""\nfor arg in "$@"; do\n  if [ "$prev" = "-d" ]; then printf \'%s\\n\' "$arg" >> "$CAPTURE_FILE"; fi\n  if [ "$prev" = "--data-binary" ] && [ "$arg" = "@-" ]; then body=$(cat); fi\n  case "$arg" in\n    http://*|https://*) [ -n "${URL_FILE:-}" ] && printf \'%s\\n\' "$arg" >> "$URL_FILE" ;;\n  esac\n  prev="$arg"\ndone\n[ -n "${body:-}" ] && printf \'%s\\n\' "$body" >> "$CAPTURE_FILE"\nprintf \'%s\\n%s\' "${FAKE_BODY:-}" "${FAKE_CODE:-200}"\n',
   );
   // On Codex no hook may run `security` at all; this one records any call.
   const securityLog = join(temp, "security-argv.log");

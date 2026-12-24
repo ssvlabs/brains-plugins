@@ -18,8 +18,11 @@
 const http = require("http"), net = require("net"), fs = require("fs");
 const LOG = process.argv[2];
 const PORTS = process.argv[3];
+// The hook's question whose sign-in it has. Logged with a name of its own, so that a count
+// of `/ingest/claude` is a count of turns.
+const isQuestion = (req, body) => req.url === "/ingest/claude" && body === '{"probe":true}';
 const log = (port, req, body) => fs.appendFileSync(LOG, JSON.stringify({
-  port, method: req.method, path: (req.url || "").split("?")[0],
+  port, method: req.method, path: isQuestion(req, body) ? "/question" : (req.url || "").split("?")[0],
   auth: req.headers.authorization || "", bodyLen: body.length,
 }) + "\n");
 const ready = {};
@@ -40,7 +43,7 @@ const mk = (name, handler) => {
     req.on("data", (c) => { b += c; });
     req.on("end", () => {
       log(ready[name], req, b);
-      const r = handler(req.url || "", req.headers.authorization || "");
+      const r = handler(isQuestion(req, b) ? "/question" : req.url || "", req.headers.authorization || "");
       res.writeHead(r.code, { "content-type": "application/json" });
       res.end(r.body);
     });
@@ -52,6 +55,7 @@ mk("primary", (p, auth) => {
   // life, and one it does not know.
   if (auth.startsWith("Bearer tok-expired")) return { code: 401, body: '{"error":"token expired","hint":"refresh"}' };
   if (auth.startsWith("Bearer tok-revoked")) return { code: 401, body: '{"error":"invalid token"}' };
+  if (p === "/question") return { code: 200, body: JSON.stringify({ ok: true, account: "a".repeat(32) }) };
   if (p.startsWith("/forbidden")) return { code: 403, body: '{"error":"forbidden"}' };
   // Returns something the inbox engine must ACK, so a test can exercise the
   // acknowledgement path — and therefore its credential lease.
