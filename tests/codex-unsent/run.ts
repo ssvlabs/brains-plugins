@@ -184,6 +184,7 @@ test("two sends are never closer than the limit, wherever the clock stands", asy
   r.status = 503; await r.turn("s1", "t1", "user", "one"); await Bun.sleep(1_100);
   r.slot = 8;
   await Bun.sleep((15_000 - (Date.now() % 8_000)) % 8_000);   // one second before a multiple of the limit
+  await r.idle(); rmSync(join(r.dir, "state", "unsent-codex", ".run"), { force: true });   // a slow first hook has sent
   const before = r.starts();
   await other(r); await Bun.sleep(1_500); await r.idle(); await other(r); await Bun.sleep(1_500); await r.idle();
   eq(r.starts() - before, 1);
@@ -431,6 +432,7 @@ test("a turn is dropped when Codex keeps its sign-in in another place", async (r
   r.status = 503; await r.turn("s1", "turn-1", "user", "alice's"); r.status = 200;
   r.config(`mcp_oauth_credentials_store = "file" # x\n${ON}`); r.signIn("bob", 60); await r.later();
   eq([r.brains.calls, r.kept()], [[], []]);
+  await other(r);   // sees the new place, also when a slow turn-1 hook has sent before it changed
   await Bun.sleep(4_200); await r.turn("s1", "turn-2", "user", "bob's"); await r.later();
   eq(r.brains.of("bob"), ["bob's"]);
 });
