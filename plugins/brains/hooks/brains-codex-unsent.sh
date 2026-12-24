@@ -26,7 +26,8 @@
 #   C3. A turn goes only to the account that made it. The server stores it only when the
 #       sign-in is older than the Codex process that made it, because a newer one can be
 #       another account's. Nothing here can tell whether it is, so a new sign-in to the same
-#       account loses the unsent turns too. A turn is not recorded while a setting of the
+#       account loses the unsent turns too, and so does one from up to MARGIN_SECONDS before
+#       the process started. A turn is not recorded while a setting of the
 #       user or of the project changes the brains server, nor later by a Codex process from
 #       that time. The sender does not start while the user's settings do that, and drops a
 #       turn when the place of the sign-in changed or when Codex uses other brains settings
@@ -79,35 +80,44 @@ capture_on() {
 changes_brains() {  # config file
   [ -r "$1" ] || return 0
   env LC_ALL=C awk '
-    # Keeps in depth and quote whether a list, a table or a text goes on in the next line.
-    function scan(s,   i, c) {
+    # Adds a line to key, without the texts that are values. Keeps in depth and quote whether
+    # a list, a table or a text goes on in the next line.
+    function scan(s,   i, c, from) {
       for (i = 1; i <= length(s); i++) {
         c = substr(s, i, 1)
         if (quote != "") {
-          if (c == "\\" && index(quote, "\"")) i++
-          else if (substr(s, i, length(quote)) == quote) { i += length(quote) - 1; quote = "" }
+          if (c == "\\" && index(quote, "\"")) { i++; continue }
+          if (substr(s, i, length(quote)) != quote) continue
+          c = substr(quote, 1, 1)
+          i += length(quote) - 1
+          # A long text can end with one or two quotes of its own.
+          if (length(quote) == 3) while (substr(s, i + 1, 1) == c) i++
+          else if (substr(s, i + 1) ~ /^[ \t]*[.=]/) key = key substr(s, from, i - from + 1)
+          quote = ""
         } else if (c == "#") break
         else if (c == "\"" || c == "\047") {
-          quote = (substr(s, i, 3) == c c c) ? c c c : c
+          from = i; quote = (substr(s, i, 3) == c c c) ? c c c : c
           i += length(quote) - 1
-        } else if (c == "[" || c == "{") depth++
-        else if ((c == "]" || c == "}") && depth > 0) depth--
+        } else {
+          key = key c
+          if (c == "[" || c == "{") depth++
+          else if ((c == "]" || c == "}") && depth > 0) depth--
+        }
       }
       if (length(quote) == 1) quote = ""
+      key = key " "
     }
     {
-      if (depth > 0 || quote != "") { key = whole ? "mcp_servers " $0 : ""; scan($0) }
+      if (depth > 0 || quote != "") scan($0)
       else if (/^[ \t]*#/) next
       else if (/^[ \t]*\[/) { at = $0; key = "" }
-      else {
-        key = $0; whole = (key ~ /^[^=]*mcp_servers[ \t"\047]*=/)
-        if (!whole) sub(/=.*/, "", key)
-        scan($0)
-      }
+      else { key = ""; scan($0) }
       path = at " " key
+      gsub(/brains["\047 \t]*\.[ \t]*["\047]?tools/, "", path)
     }
-    path ~ /mcp_servers.*[^A-Za-z0-9_-]brains([^A-Za-z0-9_-]|$)/ && path !~ /brains["\047 \t]*\.[ \t]*tools/ { found = 1 }
-    END { exit !found }' "$1" 2>/dev/null
+    path ~ /mcp_servers.*[^A-Za-z0-9_-]brains([^A-Za-z0-9_-]|$)/ { found = 1 }
+    # A file that ends inside a list or a text was not understood.
+    END { exit !(found || depth > 0 || quote != "") }' "$1" 2>/dev/null
 }
 
 project_changes_brains() {  # folder of the turn
@@ -448,7 +458,7 @@ send_all() {  # directory for the pipes
     ( umask 077; printf '%s' "${files[$i]##*/}" >"$DIR/.skip" ) 2>/dev/null
   fi
   set -- "$DIR"/[0-9]-[0-9]*; [ -f "$1" ] || shift
-  log "sent again: $sent confirmed, $refused refused by the server, $other from a folder with other settings, $# left"
+  log "sent again: $sent confirmed, $refused refused by the server, $other from a folder that is gone or has other settings, $# left"
 }
 
 # 0 stored, 1 refused by the server, 2 not a turn of this sign-in or not readable,

@@ -380,6 +380,13 @@ for (const [where, setting, kept] of [
   ["user", `[mcp_servers.fs]\nargs = [\n  "a]", \']\', "\\"]",\n]\n[mcp_servers.brains]\nurl = "x"\n`, 0],
   ["project", `x = """a"""\ny = ""\nz = "#["\nmcp_servers.brains.enabled = false\n`, 0],
   ["project", `mcp_servers = { fs = { args = [\n"a"] }, brains = { url = "x" } }\n`, 0],
+  ["user", `[mcp_servers.fs]\nargs = ["-c", """echo "hi""""]\n[mcp_servers.brains]\nurl = "x"\n`, 0],
+  ["user", `notify = ["bash", "-c", \'\'\'echo \'\'x\'\'\'\'\']\n[mcp_servers.brains]\nurl = "x"\n`, 0],
+  ["user", `[plugins]\n"brains@brains" = {\n  enabled = true,\n  mcp_servers = { "brains" = { enabled = false } },\n}\n`, 0],
+  ["user", `plugins = { "brains@brains" = { mcp_servers = {\n  fs = { command = "x" },\n  brains = { enabled = false } } } }\n`, 0],
+  ["project", `mcp_servers = { brains.tools.x.approval_mode = "approve", brains.url = "x" }\n`, 0],
+  ["project", `x = [ "not closed"\n`, 0],
+  ["project", `mcp_servers = {\n  fs = { command = "/home/x/brains/run", args = ["brains"] },\n}\n`, 1],
 ] as const) test(`${kept ? "a" : "no"} record with this ${where} setting: ${setting.replaceAll("\n", " ")}`, async (r) => {
   const cwd = join(r.dir, "p", "sub"); mkdirSync(cwd, { recursive: true });
   if (where === "user") r.config(`${ON}${setting}`);
