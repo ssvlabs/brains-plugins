@@ -25,6 +25,13 @@ Where this text and a tool's live schema differ on a parameter name or value,
     `get_board_row` for one you can name.
   - `list_pages` — pages by type and time window. `list_calendar_events` —
     a schedule window (see the gotcha below).
+  - `list_entities type=person q=<name>` — a person's email address, in
+    `correspondents`; ask the user when more than one person fits or a row says
+    `uncertain`. `correspondents_unavailable`, or `correspondents_truncated` and
+    still no address: call it once more, then ask the user. Do not use `search`
+    for this: it cannot find a person who is only in Cc, and can return another
+    person with the same name. None of the three fields in the reply (an older
+    server): `search` the name.
   - `get_page` / `get_board` / `get_mini_site` — one item by its handle.
   - `whoami` / `list_integrations` — once per session, then cache.
 

@@ -156,7 +156,27 @@ const CLAUDE_HOOK_EVENTS: Record<string, HookGroup[]> = {
       ],
     },
   ],
+  PostToolUse: [
+    {
+      matcher: "mcp__(plugin_brains_)?brains__.*",
+      hooks: [
+        {
+          type: "command",
+          command: 'BRAINS_STATE_DIR="${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PLUGIN_ROOT}"/hooks/brains-account.sh',
+        },
+      ],
+    },
+  ],
   PostToolUseFailure: [
+    {
+      matcher: "mcp__(plugin_brains_)?brains__.*",
+      hooks: [
+        {
+          type: "command",
+          command: 'BRAINS_STATE_DIR="${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PLUGIN_ROOT}"/hooks/brains-account.sh',
+        },
+      ],
+    },
     {
       matcher: "mcp__brains__.*",
       hooks: [
@@ -509,6 +529,22 @@ const CLAUDE_OPTIONAL_REGION = [
   "",
   "This token is only for capture and the inbox. It is **not** how Claude Code authenticates the",
   "brains tools — that is `" + CLAUDE_MCP_LOGIN + "` above.",
+  "",
+  "### Turns that could not be sent",
+  "",
+  "When brains cannot be reached, the plugin keeps a short note of each turn it could not save and",
+  "sends that turn again with one of your next turns, from the transcript that Claude Code already",
+  "keeps on your machine. The note holds ids, a time, a length and one-way hashes. A small file next to",
+  "the notes holds the full path of that transcript, which usually contains your user name and the name of",
+  "the project folder. There is no chat text and no token in these files, and only your user can read them. A",
+  "note is removed when brains confirms the turn or keeps refusing it, and after a week at the latest.",
+  "",
+  "A turn is sent again only to the brains account that was signed in when you made it. To know that",
+  "account, the plugin asks brains whose sign-in this is when a session starts, after a turn and after a",
+  "brains tool. That question holds no chat text, and the answer is kept in the same folder. A turn you",
+  "make while you are signed out is never saved. A note stays when you sign out, so a turn made",
+  "before that goes out if you sign in to the same account again within the week. To stop that,",
+  "delete the `unsent` folder in the plugin's data folder.",
 ].join("\n");
 const CLAUDE_MIGRATION_REGION = [
   "### Already installed?",
@@ -1420,13 +1456,16 @@ if (!claudeOnPath) {
   }
 }
 
-assert(core.includes("<!-- brains:core:start v=9 -->"), "core marker must be v9");
+assert(core.includes("<!-- brains:core:start v=10 -->"), "core marker must be v10");
 for (const signal of [
   "Query brains reflexively",
   "list_calendar_events",
   "calendar page update time is not event time",
   "`search` for exact terms",
   "`query_pages` for conceptual requests",
+  // An address of a person who is only in Cc is in no page text, so `search` cannot find it.
+  // The rule stays next to the lookup: an invite loads `brains-write`, not `brains-read`.
+  "`list_entities type=person q=<name>` for someone's email address (ask if several fit or one is `uncertain`)",
   "`get_page` only after",
   "fetch_from_integration",
   // Live recovery is provider-neutral: installs (Outlook, OneDrive, …) are not served by
@@ -1505,32 +1544,33 @@ const CORE_CAPTURE_REGION = [
 // markers: text above the start marker or below the end marker is injected just the same. The marker
 // line is inside the pin, so the v= bump both suites assert stays part of the same edit.
 const CORE_BODY = [
-  "<!-- brains:core:start v=9 -->",
+  "<!-- brains:core:start v=10 -->",
   "# brains — your memory layer",
   "",
-  "You have a memory layer called **brains** (the `brains` MCP server). It holds the",
-  "user's Gmail, Calendar, Drive, and prior AI conversations as queryable pages.",
-  "Treat it as a first-class source of truth about the user's life and work.",
+  "You have a memory layer, **brains** (the `brains` MCP server). It holds the",
+  "user's Gmail, Calendar, Drive, and AI chats as pages.",
+  "Treat it as a source of truth on the user's life and work.",
   "",
   "**Query brains reflexively.** If a request depends on a person, project,",
   "meeting, email, document, prior discussion, or \"what did I see,\" look in brains",
-  "before guessing, asking the user, web search, browser fetches, or raw",
+  "before guessing, asking the user, web search, browser fetches or raw",
   "connectors. Skip it for pure current-repository code, general knowledge,",
   "explicit memory opt-out, or when brains is unavailable.",
   "",
   "**Use the cheapest useful read.** Cache `whoami` and `list_integrations` once",
   "per session. Use `list_pages` for recents, `search` for exact terms,",
-  "`query_pages` for conceptual requests, and `get_page` only after a result",
-  "supplies a slug. If expected mail, calendar or file data is missing, pull it",
-  "live (Gmail/Calendar/Drive: `fetch_from_integration`; Outlook, OneDrive, other",
-  "installs: read actions via `act_on_integration`), then re-read. After ~5 empty",
-  "live searches for one fact, stop and report what you tried. If you find the",
-  "source but can't read it, say what you found and stop. Never guess. Chain",
-  "dependent reads; don't fan them out.",
+  "`query_pages` for conceptual requests, `list_entities type=person q=<name>` for",
+  "someone's email address (ask if several fit or one is `uncertain`), and",
+  "`get_page` only after a result gives a slug. If expected mail, calendar or file",
+  "data is missing, pull it live (Gmail/Calendar/Drive: `fetch_from_integration`;",
+  "Outlook, OneDrive, other installs: read actions via `act_on_integration`), then",
+  "re-read. After ~5 empty live searches for one fact, stop and report what you",
+  "tried. If you find the source but can't read it, say what you found and stop.",
+  "Never guess. Chain dependent reads; don't fan them out.",
   "",
-  "For schedules and agendas, use `list_calendar_events start=… end=…`; calendar",
-  "page update time is not event time. Name the source page's `title` and `type`,",
-  "and never invent slugs or IDs.",
+  "For schedules/agendas, use `list_calendar_events start=… end=…`; calendar",
+  "page update time is not event time. Name the source page's `title` and `type`;",
+  "never invent slugs or IDs.",
   "",
   "**Capture.** In Codex and Claude Code the ingest hook saves each turn, using the",
   "same sign-in that authenticates these tools. A `brains:capture` note means it is",
@@ -1541,22 +1581,21 @@ const CORE_BODY = [
   "routinely there; do call it when asked, and where the hooks don't run (claude.ai",
   "web) it is the only path.",
   "",
-  "**The skills carry the detail** — load the one that fits the moment:",
+  "**The skills carry the detail** — load the one that fits:",
   "`brains-read` (querying memory), `brains-write` (sending/creating),",
   "`brains-agenda` (schedule/plan shape), `brains-build`",
   "(boards/automations/workflows), `brains-integrations` (install/upgrade),",
-  "`brains-nudges` (feature suggestions), and `brains-feedback` (bug reports,",
-  "feedback).",
+  "`brains-nudges` (feature suggestions), `brains-feedback` (bugs, ideas).",
   "",
-  "On a non-transient brains tool error or user frustration with brains, note the",
+  "On a non-transient brains tool error or user frustration with it, note the",
   "error and what you were doing, then offer one quiet trailing line to report it,",
   "at most once per distinct error. Do not attach it to unrelated later feedback.",
   "Once per session, when natural, mention `brains-feedback`; load it before filing",
   "(it owns the redaction rules).",
   "",
   "**Custom layer.** Your operator may ship a personal layer (voice, profile,",
-  "overrides), injected right after this core from `.codex/USER.md` or",
-  "`.claude/USER.md`. If present, it OVERRIDES the defaults above.",
+  "overrides), injected after this core from `.codex/USER.md` or",
+  "`.claude/USER.md`. It OVERRIDES the defaults above.",
   "<!-- brains:core:end -->",
 ].join("\n");
 const coreCaptureStart = core.indexOf("**Capture.**");
@@ -1784,6 +1823,19 @@ for (const signal of [
 ]) {
   assert(readSkillNormalized.includes(signal), `brains-read is missing live-search signal: ${signal}`);
 }
+// The whole address rule, because the address goes into an invite or a mail. A reply that could
+// not read the mail must not fall back to `search`, which can return a different person.
+const ADDRESS_RULE =
+  "- `list_entities type=person q=<name>` — a person's email address, in `correspondents`; ask the user when more than one person fits or a row says `uncertain`. " +
+  "`correspondents_unavailable`, or `correspondents_truncated` and still no address: call it once more, then ask the user. " +
+  "Do not use `search` for this: it cannot find a person who is only in Cc, and can return another person with the same name. " +
+  "None of the three fields in the reply (an older server): `search` the name. ";
+const addressRuleAt = readSkillNormalized.indexOf("- `list_entities ");
+assert(
+  addressRuleAt >= 0 &&
+    readSkillNormalized.slice(addressRuleAt, readSkillNormalized.indexOf("- `get_page` / ", addressRuleAt)) === ADDRESS_RULE,
+  "brains-read's rule for a person's email address differs from the pinned text",
+);
 assert(!readSkillNormalized.includes("gmail-inbox `query_emails`"), "brains-read names `query_emails` for Gmail; the gmail action is `search_emails`");
 // The `query` tool is deprecated in favour of the per-collection tools. The authored read paths
 // (core.md, brains-read) must route to `query_pages` and friends, never to `query`.
@@ -3187,7 +3239,7 @@ try {
   // wrapper's parse is exercised rather than bypassed.
   writeFileSync(
     join(bin, "curl"),
-    '#!/bin/sh\n[ "${SLOW_CAPTURE:-}" = "1" ] && sleep 0.2\nprev=""\nfor arg in "$@"; do\n  if [ "$prev" = "-d" ]; then printf \'%s\\n\' "$arg" >> "$CAPTURE_FILE"; fi\n  case "$arg" in\n    http://*|https://*) [ -n "${URL_FILE:-}" ] && printf \'%s\\n\' "$arg" >> "$URL_FILE" ;;\n  esac\n  prev="$arg"\ndone\nprintf \'%s\\n%s\' "${FAKE_BODY:-}" "${FAKE_CODE:-200}"\n',
+    '#!/bin/sh\n[ "${SLOW_CAPTURE:-}" = "1" ] && sleep 0.2\nprev=""\nfor arg in "$@"; do\n  if [ "$prev" = "-d" ]; then printf \'%s\\n\' "$arg" >> "$CAPTURE_FILE"; fi\n  if [ "$prev" = "--data-binary" ] && [ "$arg" = "@-" ]; then body=$(cat); fi\n  case "$arg" in\n    http://*|https://*) [ -n "${URL_FILE:-}" ] && printf \'%s\\n\' "$arg" >> "$URL_FILE" ;;\n  esac\n  prev="$arg"\ndone\n[ -n "${body:-}" ] && printf \'%s\\n\' "$body" >> "$CAPTURE_FILE"\nprintf \'%s\\n%s\' "${FAKE_BODY:-}" "${FAKE_CODE:-200}"\n',
   );
   // On Codex no hook may run `security` at all; this one records any call.
   const securityLog = join(temp, "security-argv.log");

@@ -160,6 +160,22 @@ Or change it afterwards with `/plugin` → brains → Configure.
 This token is only for capture and the inbox. It is **not** how Claude Code authenticates the
 brains tools — that is `claude mcp login plugin:brains:brains` above.
 
+### Turns that could not be sent
+
+When brains cannot be reached, the plugin keeps a short note of each turn it could not save and
+sends that turn again with one of your next turns, from the transcript that Claude Code already
+keeps on your machine. The note holds ids, a time, a length and one-way hashes. A small file next to
+the notes holds the full path of that transcript, which usually contains your user name and the name of
+the project folder. There is no chat text and no token in these files, and only your user can read them. A
+note is removed when brains confirms the turn or keeps refusing it, and after a week at the latest.
+
+A turn is sent again only to the brains account that was signed in when you made it. To know that
+account, the plugin asks brains whose sign-in this is when a session starts, after a turn and after a
+brains tool. That question holds no chat text, and the answer is kept in the same folder. A turn you
+make while you are signed out is never saved. A note stays when you sign out, so a turn made
+before that goes out if you sign in to the same account again within the week. To stop that,
+delete the `unsent` folder in the plugin's data folder.
+
 ### Already installed?
 
 Plugins added before the sign-in flow carried the token in their MCP declaration and never
