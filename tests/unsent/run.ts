@@ -1188,7 +1188,9 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
   "hooks that start together use one key": async (r) => {
     const prompt_id = "55555555-0000-4000-8000-000000000000";
     const sessions = ["s0", "s1", "s2", "s3", "s4", "s5"];
-    await Promise.all(sessions.map((session_id) => r.hook({ session_id, transcript_path: r.transcript(session_id), prompt_id, prompt: "question 1" })));
+    // Each one is ready with its key at another time, and after all have seen that there is none.
+    const env = r.before("od", "sleep 1.$((RANDOM % 9))");
+    await Promise.all(sessions.map((session_id) => r.hook({ session_id, transcript_path: r.transcript(session_id), prompt_id, prompt: "question 1" }, env)));
     await r.idle();
     const ids = r.stored.alice.map((t) => t.id);
     r.check("one id", ids.length === 6 && new Set(ids).size === 1, ids);
@@ -1218,7 +1220,13 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
       const sha = createHash("sha256").update("0".repeat(64) + "\npin 4711").digest("hex").slice(0, 16);
       r.check(`${name}: not used as a key`, hashes[i] !== `k${sha}`, hashes[i]);
     }
-    r.same("each hash is random", new Set(hashes).size, bad.length);
+    // No random source, so no key can be made.
+    rmSync(file, { recursive: true, force: true });
+    await r.user("s9", "pin 4711", { env: r.before("od", "exit 1") }); await r.idle();
+    r.same("no key was made", existsSync(file), false);
+    r.same("sent without a random source", r.texts("s9"), ["pin 4711"]);
+    hashes.push(r.stored.alice.find((t) => t.session === "s9")?.id?.split(":").at(-1)!);
+    r.same("each value is another one", new Set(hashes).size, bad.length + 1);
     r.check("logged", r.log().includes("the key for turn ids cannot be used"), r.log());
   },
   "the id is in the record before the first request": async (r) => {

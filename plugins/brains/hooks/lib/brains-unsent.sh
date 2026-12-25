@@ -96,8 +96,6 @@ _unsent_sha() {  # stdin
 # the end from the end: `\s+$` takes minutes on a long run of spaces.
 _UNSENT_NORM='def norm: if test("\\S") then capture("^\\s*(?<t>[\\s\\S]*\\S)").t else "" end;'
 
-_unsent_random() { od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n'; }
-
 # The random key of this computer for the hashes in turn ids. It is made one time and never
 # sent. The link gives the file its name only when it is whole and no other hook made one.
 _unsent_key() {  # data folder
@@ -105,24 +103,31 @@ _unsent_key() {  # data folder
   f="$1/turn-id-key"
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then
     tmp="$f.$$.$RANDOM"
-    key=$(_unsent_random)
+    key=$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
     [ "${#key}" -ne 64 ] || ( umask 077; set -C; printf '%s\n' "$key" >"$tmp" && ln "$tmp" "$f" ) 2>/dev/null
     rm -f "$tmp" 2>/dev/null
   fi
   key=""
-  [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && read -r key <"$f" 2>/dev/null
+  [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && read -r key 2>/dev/null <"$f"
   case "$key" in *[!0-9a-f]*) return 1 ;; esac
   [ "${#key}" -eq 64 ] && printf '%s' "$key"
 }
 
-# The hash for a turn id. The filter does not know every secret, and without the key the
-# reader of an id could try short texts against it. When the key cannot be used, a random
-# one takes its place: the hash still says nothing, and the caller keeps the id for the
-# next tries. Only a turn that is recorded two times can then be stored two times.
+# The hash for a turn id, of a filtered text without white space around it. The filter does
+# not know every secret, and without the key the reader of an id could try short texts
+# against it. When the key cannot be used, the id gets a value that does not come from the
+# text, and the caller keeps it for the next tries. Only a turn that is recorded two times
+# can then be stored two times.
 _unsent_id_hash() {  # data folder; the text on stdin
   local key sha
-  key=$(_unsent_key "$1") || { log "capture: the key for turn ids cannot be used, a random one takes its place"; key=$(_unsent_random); }
-  [ "${#key}" -eq 64 ] && sha=$({ printf '%s\n' "$key"; cat; } | _unsent_sha) && [ -n "$sha" ] && printf 'k%s' "$sha"
+  if key=$(_unsent_key "$1"); then
+    sha=$({ printf '%s\n' "$key"; cat; } | _unsent_sha)
+  else
+    log "capture: the key for turn ids cannot be used, this id has a random value" >&2
+    cat >/dev/null
+    sha=$(printf '%s' "$(date) $$ $RANDOM $RANDOM $RANDOM" | _unsent_sha)
+  fi
+  [ -n "$sha" ] && printf 'k%s' "$sha"
 }
 
 # The id that is sent: the record's id with a hash of the filtered text.
