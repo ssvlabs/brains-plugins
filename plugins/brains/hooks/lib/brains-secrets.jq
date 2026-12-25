@@ -91,7 +91,7 @@ def _secret_apply($r):
     | join("\n")
   end;
 
-def _secret_has_label_word: ascii_downcase | . as $text | any(["pass","pwd","secret","token","key","kennwort","wachtwoord","senha","contrasena","haslo","sifre"][]; . as $word | $text | contains($word));
+def _secret_has_label_word: ascii_downcase | contains("pass") or contains("pwd") or contains("secret") or contains("token") or contains("key") or contains("kennwort") or contains("wachtwoord") or contains("senha") or contains("contrasena") or contains("haslo") or contains("sifre");
 
 # A label on one line and its value on the next. A part never ends after a line that can stand before the value: a line
 # that ends with a label, also with "is", an empty line, or the start of a code block.
@@ -146,9 +146,9 @@ def _secret_tables:
             elif .columns == [] and ((($cells[0] | explode) - [32, 9, 62]) != [] or ($cells[-1] | _secret_trimmed) != "") then .
             else .columns as $columns
               | .found = [ range($cells | length) as $i
-                  | ($cells[$i] | _secret_trimmed) as $value | select($value != "")
-                  | ($columns[$i], (if $i > 0 then $cells[$i - 1] | _secret_label else null end))
-                  | select(. != null and . != "")
+                  | [$columns[$i], (if $i > 0 then $cells[$i - 1] | _secret_label else null end) | select(. != null and . != "")] as $labels
+                  | select($labels != []) | ($cells[$i] | _secret_trimmed) as $value | select($value != "")
+                  | $labels[]
                   | {line: $n, cell: $i, value: $value, label: (. + ": "), pair: (. + ": " + $value)} ]
             end;
           .found[]) ] as $found
