@@ -26,6 +26,7 @@ const REMOVED: [string, string][] = [
   [`DB_PASSWORD=Abc123&${FAKE}\nPORT=1`, "DB_PASSWORD=[secret removed: password]\nPORT=1"],
   [`DB_PASSWORD='$ecret${FAKE}'`, "DB_PASSWORD='[secret removed: password]'"],
   [`AccountName=x;AccountKey=${FAKE}+/==;Version=1`, "AccountName=x;AccountKey=[secret removed: password];Version=1"],
+  [`password: Example${FAKE}qWkZpTbXm`, "password: [secret removed: password]"],
   [`MYSQL_PWD=${FAKE} SECRET_KEY_BASE=${FAKE}`, "MYSQL_PWD=[secret removed: password] SECRET_KEY_BASE=[secret removed: password]"],
   [`const apiKey = "${LONG}";`, 'const apiKey = "[secret removed: api key]";'],
 ];
@@ -33,6 +34,7 @@ const KEPT = [
   "", "\n", "Hello 🙂 — 密码", "commit 921ac8fe4c0b2d7e6a5f4c3b2a1908f7e6d5c4b3",
   "id 550e8400-e29b-41d4-a716-446655440000", "data:image/png;base64," + "iVBORw0KGgo/+x1".repeat(200),
   "ssh-ed25519 " + "AAAAC3NzaC1lZDI1NTE5" + "Ab1".repeat(14), "0x52908400098527886E0F7030069857D2E4169EE7",
+  "password: ChangeMe123", "api_key: ExampleKey123456789",
   "DB_PASSWORD=$DB_PASSWORD TOKEN=$(cat token)", "PWD=/home/x1 DB_PASSWORD=${VAR} password = getPassword1()", "const password = req.body.password;",
   'password: "Must be at least 8 characters"', "[secret removed: github token]",
 ];
