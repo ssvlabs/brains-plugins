@@ -17,6 +17,8 @@
 #                                    one turn: id, role, hash, time, sign-in, tries,
 #                                    in how many runs only others were stored, length,
 #                                    and how often the server refused it
+#   turn-id-key                      beside the folder: the random key of the hashes in the
+#                                    ids that are sent; it never leaves the computer
 #
 # FOUR INVARIANTS:
 #
@@ -94,16 +96,40 @@ _unsent_sha() {  # stdin
 # the end from the end: `\s+$` takes minutes on a long run of spaces.
 _UNSENT_NORM='def norm: if test("\\S") then capture("^\\s*(?<t>[\\s\\S]*\\S)").t else "" end;'
 
-# The id that is sent: the record's id with a hash of the filtered text. A hash of
-# the full text would let its reader try passwords. An earlier version put that hash in the
-# id; such an id stays only when the filter finds nothing. The line end makes a new id
-# different from an id of that version.
+_unsent_random() { od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n'; }
+
+# The random key of this computer for the hashes in turn ids. It is made one time and never
+# sent. The link gives the file its name only when it is whole and no other hook made one.
+_unsent_key() {  # data folder
+  local f tmp key
+  f="$1/turn-id-key"
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+    tmp="$f.$$.$RANDOM"
+    key=$(_unsent_random)
+    [ "${#key}" -ne 64 ] || ( umask 077; set -C; printf '%s\n' "$key" >"$tmp" && ln "$tmp" "$f" ) 2>/dev/null
+    rm -f "$tmp" 2>/dev/null
+  fi
+  key=""
+  [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && read -r key <"$f" 2>/dev/null
+  case "$key" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#key}" -eq 64 ] && printf '%s' "$key"
+}
+
+# The hash for a turn id. The filter does not know every secret, and without the key the
+# reader of an id could try short texts against it. When the key cannot be used, a random
+# one takes its place: the hash still says nothing, and the caller keeps the id for the
+# next tries. Only a turn that is recorded two times can then be stored two times.
+_unsent_id_hash() {  # data folder; the text on stdin
+  local key sha
+  key=$(_unsent_key "$1") || { log "capture: the key for turn ids cannot be used, a random one takes its place"; key=$(_unsent_random); }
+  [ "${#key}" -eq 64 ] && sha=$({ printf '%s\n' "$key"; cat; } | _unsent_sha) && [ -n "$sha" ] && printf 'k%s' "$sha"
+}
+
+# The id that is sent: the record's id with a hash of the filtered text.
 _unsent_sent_id() {  # the record's id, text
   local text sha
   text=$(printf '%s' "$2" | jq -L "$HOOK_DIR/lib" -Rsj "include \"brains-secrets\"; $_UNSENT_NORM remove_secrets | norm" 2>/dev/null) &&
-    [ -n "$text" ] && sha=$(printf '%s' "$text" | _unsent_sha) && [ -n "$sha" ] || return 1
-  if [ "${1##*:}" = "$sha" ]; then printf '%s' "$1"; return 0; fi
-  sha=$(printf '%s\n' "$text" | _unsent_sha) && [ -n "$sha" ] && printf '%s:%s' "${1%:*}" "$sha"
+    [ -n "$text" ] && sha=$(printf '%s' "$text" | _unsent_id_hash "$(brains_state_dir)") && printf '%s:%s' "${1%:*}" "$sha"
 }
 
 # Record one turn. Echoes the record's path, or nothing when the turn cannot be
@@ -427,17 +453,20 @@ _unsent_session() {  # session directory, own record, own text
 
     # Decided once and written down before the first request: another version of the
     # filter could give another id, and a turn that is stored would be stored again.
-    # A record without a hash in its id has sent nothing yet. One of an earlier version has
-    # the hash of its full text there, and is checked again.
+    # A record without a hash in its id has sent nothing yet. One of an earlier version has a
+    # hash without the key ("k") there and gets a new id too: a turn that is stored two times
+    # is a smaller harm than a hash that lets its reader try passwords.
     began="$SECONDS"
     sent="$id"
-    if [ "${id%:}" != "$id" ] || [ "${id##*:}" = "$sha" ]; then
-      sent=$(_unsent_sent_id "$id" "$_unsent_text")
-      if [ -n "$sent" ]; then
-        id="$sent"
-        _unsent_write "$f" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed" "$len" "$refused" || sent=""
-      fi
-    fi
+    case "${id##*:}" in
+      k*) ;;
+      *)
+        sent=$(_unsent_sent_id "$id" "$_unsent_text")
+        if [ -n "$sent" ]; then
+          id="$sent"
+          _unsent_write "$f" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed" "$len" "$refused" || sent=""
+        fi ;;
+    esac
     payload=""
     [ -z "$sent" ] || payload=$(printf '%s' "$_unsent_text" | ingest_payload "${dir##*/}" "$role" "$sent" "$ts") || payload=""
     # A turn whose filter needs most of a run must not hold back its session for days.

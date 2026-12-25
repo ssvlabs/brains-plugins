@@ -12,6 +12,7 @@
 
 import "../no-banners.ts";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -1109,7 +1110,7 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
       ids.push(r.stored.alice.find((t) => t.session === session)!.id!);
     }
     r.check("the same id for two passwords", ids[0] && ids[0] === ids[1], ids);
-    r.check("the id names its prompt and role, and ends in a hash", /^55555555-0000-4000-8000-000000000000:user:[0-9a-f]{16}$/.test(ids[0]), ids);
+    r.check("the id names its prompt and role, and ends in a hash", /^55555555-0000-4000-8000-000000000000:user:k[0-9a-f]{16}$/.test(ids[0]), ids);
   },
   "a turn keeps its id when the filter changes between two tries": async (r) => {
     r.limits({});
@@ -1152,8 +1153,73 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     await r.reply("t", plain.prompt_id, "answer 1"); await r.idle();
     const id = (session: string) => r.stored.alice.find((t) => t.session === session && t.role === "user")!.id!;
     r.same("two old records", old.length, 2);
-    r.check("a new id for the text with a secret", id("s").startsWith(secret.prompt_id) && !old.includes(id("s")), [id("s"), old]);
-    r.check("the same id for the other one, which the server can have", old.includes(id("t")), [id("t"), old]);
+    for (const [session, turn] of [["s", secret], ["t", plain]] as const)
+      r.check(`a new id with the key in ${session}`, id(session).startsWith(`${turn.prompt_id}:user:k`) && !old.includes(id(session)), [id(session), old]);
+    r.same("all are stored", [r.texts("s").length, r.texts("t").length], [2, 2]);
+  },
+  "the hash in the id needs the key of the computer, which is never sent": async (r) => {
+    const file = join(r.state, "turn-id-key"), prompt = "pin 4711";
+    const prompt_id = "55555555-0000-4000-8000-000000000000";
+    const id = async (session: string) => {
+      await r.hook({ session_id: session, transcript_path: r.transcript(session), prompt_id, prompt }); await r.idle();
+      return r.stored.alice.find((t) => t.session === session)!.id!;
+    };
+    const first = await id("s0"), key = readFileSync(file, "utf8");
+    r.check("a random key", /^[0-9a-f]{64}\n$/.test(key), key.length);
+    r.same("only the user can read it", statSync(file).mode & 0o777, 0o600);
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+    r.same("the hash", first, `${prompt_id}:user:k${sha(key + prompt)}`);
+    r.same("the same turn has the same id", await id("s1"), first);
+    r.same("the key stays", readFileSync(file, "utf8"), key);
+    rmSync(file);
+    r.check("another key gives another id", await id("s2") !== first, first);
+    const sent = JSON.stringify(r.requests);
+    r.check("no key in a request or in the log", ![key, readFileSync(file, "utf8")].some((k) => (sent + r.log()).includes(k.trim())), "");
+    r.same("no other file of the key", readdirSync(r.state).filter((f) => f.startsWith("turn-id-key")), ["turn-id-key"]);
+  },
+  "a turn that is recorded two times is stored one time": async (r) => {
+    const prompt_id = "55555555-0000-4000-8000-000000000000", turn = { session_id: "s", transcript_path: r.transcript("s"), prompt_id, prompt: "question 1" };
+    await r.hook(turn); await r.idle();
+    await r.hook(turn); await r.idle();
+    const ids = r.requests.filter((q) => q.body.content).map((q) => q.body.turn_id);
+    r.check("two requests with one id", ids.length === 2 && ids[0] === ids[1], ids);
+    r.same("stored once", r.texts("s"), ["question 1"]);
+  },
+  "hooks that start together use one key": async (r) => {
+    const prompt_id = "55555555-0000-4000-8000-000000000000";
+    const sessions = ["s0", "s1", "s2", "s3", "s4", "s5"];
+    await Promise.all(sessions.map((session_id) => r.hook({ session_id, transcript_path: r.transcript(session_id), prompt_id, prompt: "question 1" })));
+    await r.idle();
+    const ids = r.stored.alice.map((t) => t.id);
+    r.check("one id", ids.length === 6 && new Set(ids).size === 1, ids);
+  },
+  "without a usable key a turn is sent with a random hash, and keeps it": async (r) => {
+    r.limits({});
+    const file = join(r.state, "turn-id-key"), target = join(r.dir, "other");
+    const bad: [string, () => void][] = [
+      ["a folder", () => mkdirSync(file)],
+      ["a link", () => { writeFileSync(target, "0".repeat(64) + "\n"); symlinkSync(target, file); }],
+      ["not whole", () => writeFileSync(file, "0123")],
+      ["empty", () => writeFileSync(file, "")],
+    ];
+    mkdirSync(r.state, { recursive: true });
+    const hashes: string[] = [];
+    for (const [i, [name, make]] of bad.entries()) {
+      rmSync(file, { recursive: true, force: true }); make();
+      const session = `s${i}`;
+      r.answer = () => "store-then-stall";
+      await r.user(session, "pin 4711"); await r.idle();
+      r.answer = () => "ok";
+      await r.turn(session, 2);
+      const ids = r.requests.filter((q) => q.body.session_id === session && q.body.content === "pin 4711").map((q) => q.body.turn_id!);
+      r.check(`${name}: sent two times with one id`, ids.length === 2 && ids[0] === ids[1] && /:k[0-9a-f]{16}$/.test(ids[0]), ids);
+      r.same(`${name}: stored once`, r.texts(session), ["pin 4711", ...pair(2)]);
+      hashes.push(ids[0]?.split(":").at(-1)!);
+      const sha = createHash("sha256").update("0".repeat(64) + "\npin 4711").digest("hex").slice(0, 16);
+      r.check(`${name}: not used as a key`, hashes[i] !== `k${sha}`, hashes[i]);
+    }
+    r.same("each hash is random", new Set(hashes).size, bad.length);
+    r.check("logged", r.log().includes("the key for turn ids cannot be used"), r.log());
   },
   "the id is in the record before the first request": async (r) => {
     r.answer = () => "store-then-stall";
