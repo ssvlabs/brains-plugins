@@ -394,6 +394,22 @@ const CODEX_INSTALL_REGION = [
   "you have trusted. To check what has been captured, ask brains which chats it",
   "has, or run `list_pages type=chat_session`.",
   "",
+  "Each turn is sent a second time later, in case its first request failed; brains",
+  "stores it once. Two hooks record each turn (its ids, time, length and hash, its",
+  "folder and the path of its session file, no text). The id that brains gets ends",
+  "in a hash made with a random key that stays on your computer, so nobody can use it",
+  "to guess a short text. At most once in ten minutes a",
+  "hook starts `codex app-server` in the background for up to about a minute. It",
+  "reads the text from the session file and sends it with Codex's own sign-in. It",
+  "asks no model for a reply and starts none of your other MCP servers, but Codex",
+  "does its usual start-up work, such as a connection to the model provider. A",
+  "record is deleted when brains confirms or refuses the turn, after a week or ten failed",
+  "tries, when its folder is gone, when a capture hook is off, or when you signed in",
+  "to brains after that Codex session started or in the minute before: brains cannot",
+  "see that the sign-in is the same account, so it does not take the turn. Turns of",
+  "subagents, of sessions that Codex does not save, and of a profile, option, user or",
+  "project config that can change the brains server are sent only once.",
+  "",
   // Capture rides the MCP connection, keychain included; only the inbox script
   // reads Codex's credentials file, so only the inbox depends on the store.
   "Capture uses the brains sign-in the same way the tools do, wherever Codex keeps",
@@ -530,6 +546,14 @@ const CLAUDE_OPTIONAL_REGION = [
   "This token is only for capture and the inbox. It is **not** how Claude Code authenticates the",
   "brains tools — that is `" + CLAUDE_MCP_LOGIN + "` above.",
   "",
+  "### Secrets in captured text",
+  "",
+  "Before a turn leaves your machine, the Claude Code plugin replaces the keys, tokens and passwords",
+  "that it recognizes with a mark such as `[secret removed: github token]`. brains does the same when",
+  "it receives a turn, which also covers Codex, whose capture sends the text itself. It recognizes",
+  "known formats and clear cases such as `DB_PASSWORD=` or a password in a connection string. It does",
+  "not recognize every password, so do not rely on it to keep a secret out of brains.",
+  "",
   "### Turns that could not be sent",
   "",
   "When brains cannot be reached, the plugin keeps a short note of each turn it could not save and",
@@ -538,6 +562,11 @@ const CLAUDE_OPTIONAL_REGION = [
   "the notes holds the full path of that transcript, which usually contains your user name and the name of",
   "the project folder. There is no chat text and no token in these files, and only your user can read them. A",
   "note is removed when brains confirms the turn or keeps refusing it, and after a week at the latest.",
+  "",
+  "The Claude Code plugin sends a turn with an id when it can send that turn again, so that brains",
+  "stores it once. The id holds a hash of the text, made with a random key. The key is in the file",
+  "`turn-id-key` in the plugin's data folder and is never sent, so nobody can use the id to guess a",
+  "short text.",
   "",
   "A turn is sent again only to the brains account that was signed in when you made it. To know that",
   "account, the plugin asks brains whose sign-in this is when a session starts, after a turn and after a",
@@ -874,8 +903,8 @@ assert(
 assert(codexManifest.skills === "./skills/", "Codex must use the shared skills directory");
 assert(codexManifest.mcpServers === "./.mcp.json", "Codex must load its MCP declaration");
 assert(
-  JSON.stringify(codexManifest.hooks) === JSON.stringify(["./hooks/hooks.json", "./hooks/codex-capture-hooks.json"]),
-  "Codex must list both hook files — a hooks list replaces the default hooks/hooks.json discovery",
+  JSON.stringify(codexManifest.hooks) === JSON.stringify(["./hooks/hooks.json", "./hooks/codex-capture-hooks.json", "./hooks/codex-unsent-hooks.json"]),
+  "Codex must list its three hook files — a hooks list replaces the default hooks/hooks.json discovery",
 );
 
 // Capture AND the inbox are hook-driven and credential-gated: brains-turn.sh and
@@ -974,7 +1003,7 @@ const CODEX_MANIFEST = {
   keywords: ["memory", "productivity", "gmail", "calendar", "drive", "automation"],
   skills: "./skills/",
   mcpServers: "./.mcp.json",
-  hooks: ["./hooks/hooks.json", "./hooks/codex-capture-hooks.json"],
+  hooks: ["./hooks/hooks.json", "./hooks/codex-capture-hooks.json", "./hooks/codex-unsent-hooks.json"],
   interface: {
     displayName: CODEX_DISPLAY_NAME,
     shortDescription: CODEX_SHORT_DESCRIPTION,
@@ -1224,6 +1253,28 @@ for (const [event, input] of Object.entries(CODEX_CAPTURE_INPUTS)) {
     typeof handler.statusMessage === "string" && handler.statusMessage.trim() !== "",
     `Codex capture ${event} must show a status message while it waits`,
   );
+}
+
+// The hooks that keep a failed turn are command hooks in a file of their own, so a user can refuse
+// them and keep capture. The capture hooks above stay as they are: Codex asks for a new review of
+// a hook whose declaration changes.
+const CODEX_UNSENT_HANDLER = {
+  type: "command",
+  command:
+    '[ -x "${PLUGIN_ROOT}/hooks/brains-codex-unsent.sh" ] || exit 0; ' +
+    'BRAINS_STATE_DIR="${PLUGIN_DATA}" "${PLUGIN_ROOT}"/hooks/brains-codex-unsent.sh',
+  timeout: 60,
+};
+const codexUnsentSource = readFileSync(join(PLUGIN, "hooks", "codex-unsent-hooks.json"), "utf8");
+assert(
+  canonicalJson(JSON.parse(codexUnsentSource)) === canonicalJson({
+    hooks: { UserPromptSubmit: [{ hooks: [CODEX_UNSENT_HANDLER] }], Stop: [{ hooks: [CODEX_UNSENT_HANDLER] }] },
+  }),
+  "the Codex unsent hooks file must be exactly one brains-codex-unsent.sh call on UserPromptSubmit and Stop",
+);
+for (const event of ["UserPromptSubmit", "Stop"]) {
+  const declarations = (codexUnsentSource.match(new RegExp(`"${event}"\\s*:`, "g")) ?? []).length;
+  assert(declarations === 1, `Codex unsent hooks source must declare "${event}" exactly once (found ${declarations})`);
 }
 
 // Claude Code owns the MCP credential via its own OAuth login, exactly as Codex does. `headers`

@@ -63,6 +63,9 @@ if [ -r "$CRED_LIB" ]; then
   . "$HOOK_DIR/lib/brains-unsent.sh" 2>/dev/null && unsent_prune
 fi
 
+# A session can start with brains settings that change before its first turn.
+[ "$CODEX_PLUGIN_RUNTIME" = "0" ] || printf '%s' "$INPUT" | "$HOOK_DIR/brains-codex-unsent.sh" start >/dev/null 2>&1
+
 # In the background: the first turn can come after this sign-in has expired.
 "$HOOK_DIR/brains-account.sh" start
 

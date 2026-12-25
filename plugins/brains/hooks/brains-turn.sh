@@ -134,9 +134,12 @@ capture_log() {  # role, outcome
 
 # The request body, from the turn's text on stdin: an argument has a size limit
 # that a long turn passes, and other users can read it in the process list.
+# Known secrets are removed from the text here, so no request can hold one. The body
+# comes from the same jq run: without the filter there is no body, and nothing is sent.
 ingest_payload() {  # session, role, turn id, time
-  jq -Rsc --arg s "$1" --arg r "$2" --arg id "${3:-}" --arg ts "${4:-}" --arg client "$CLIENT" \
-    '{session_id:$s, role:$r, content:., client:$client, client_type:"cli"}
+  jq -L "$HOOK_DIR/lib" -Rsc --arg s "$1" --arg r "$2" --arg id "${3:-}" --arg ts "${4:-}" --arg client "$CLIENT" \
+    'include "brains-secrets";
+     {session_id:$s, role:$r, content:remove_secrets, client:$client, client_type:"cli"}
      + (if $id == "" then {} else {turn_id:$id, ts:$ts} end)'
 }
 
@@ -182,6 +185,7 @@ ingest_renew() {
 # A turn without a record: sent now, and not again later.
 ingest_send() {  # role, payload
   local old
+  [ -n "$2" ] || { log "capture $1: not sent, the secret filter failed"; return 0; }
   old=$(unsent_fingerprint)
   _unsent_fp="$old"
   _unsent_stop_at=$((SECONDS + UNSENT_RUN_SECONDS))
