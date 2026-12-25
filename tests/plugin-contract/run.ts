@@ -1820,12 +1820,22 @@ for (const signal of [
   "after ~5 empty results for one fact, stop and tell the user what you searched",
   "tell the user what you found and that you couldn't read it, then stop",
   "gmail-inbox `search_emails` action",
-  // A name can fit two people, and the address goes into an invite or a mail.
-  "`list_entities type=person q=<name>` — a person's email address, in `correspondents`",
-  "ask the user when more than one person fits or a row says `uncertain`",
 ]) {
   assert(readSkillNormalized.includes(signal), `brains-read is missing live-search signal: ${signal}`);
 }
+// The whole address rule, because the address goes into an invite or a mail. A reply that could
+// not read the mail must not fall back to `search`, which can return a different person.
+const ADDRESS_RULE =
+  "- `list_entities type=person q=<name>` — a person's email address, in `correspondents`; ask the user when more than one person fits or a row says `uncertain`. " +
+  "`correspondents_unavailable`, or `correspondents_truncated` and still no address: call it once more, then ask the user. " +
+  "Do not use `search` for this: it cannot find a person who is only in Cc, and can return another person with the same name. " +
+  "None of the three fields in the reply (an older server): `search` the name. ";
+const addressRuleAt = readSkillNormalized.indexOf("- `list_entities ");
+assert(
+  addressRuleAt >= 0 &&
+    readSkillNormalized.slice(addressRuleAt, readSkillNormalized.indexOf("- `get_page` / ", addressRuleAt)) === ADDRESS_RULE,
+  "brains-read's rule for a person's email address differs from the pinned text",
+);
 assert(!readSkillNormalized.includes("gmail-inbox `query_emails`"), "brains-read names `query_emails` for Gmail; the gmail action is `search_emails`");
 // The `query` tool is deprecated in favour of the per-collection tools. The authored read paths
 // (core.md, brains-read) must route to `query_pages` and friends, never to `query`.
