@@ -291,6 +291,11 @@ for (const [what, stub] of [["takes 20 seconds", { connect: 20_000 }], ["fails",
     r.set({ connect: 0, connectFails: false }); await r.later();
     eq([r.brains.of("alice"), r.kept()], [["one"], []]);
   });
+test("a connection to brains that is ready before the thread is not waited for", async (r) => {
+  r.set({ earlyReady: true });
+  await r.turn("s1", "t1", "user", "one"); await r.later();
+  eq([r.brains.of("alice"), r.kept()], [["one"], []]);
+});
 test("a slow connection to brains does not make a stored turn look like a later one", async (r) => {
   r.set({ connect: 6_000 }); r.call = 10;
   await r.turn("s1", "t1", "user", "one", { first: true }); await r.later();

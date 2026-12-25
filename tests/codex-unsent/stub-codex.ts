@@ -46,7 +46,10 @@ for await (const chunk of Bun.stdin.stream()) {
     else if (m.method === "thread/start" && s.onThread) { writeFileSync(s.onThread[0], s.onThread[1]); say({ id: m.id, result: { thread: { id: "thread-1" } } }); }
     else if (m.method === "thread/start") {
       const status = (name: string, status: string) => say({ method: "mcpServer/startupStatus/updated", params: { threadId: "thread-1", name, status } });
-      say({ id: m.id, result: { thread: { id: "thread-1" } } }); status("brains", "starting"); status("other", "ready");
+      if (s.earlyReady) status("brains", "ready");
+      say({ id: m.id, result: { thread: { id: "thread-1" } } });
+      if (s.earlyReady) continue;
+      status("brains", "starting"); status("other", "ready");
       connected = Bun.sleep(s.connect ?? 0).then(() => status("brains", s.connectFails ? "failed" : "ready"));
     }
     else if (m.method === "mcpServer/tool/call") {

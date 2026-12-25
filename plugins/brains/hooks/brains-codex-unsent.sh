@@ -346,6 +346,15 @@ read_text() {  # turn id, role, hash, length, transcript
   return 1
 }
 
+# Codex reports its connection to brains between its answers. Sets CONNECTION.
+CONNECTION=""
+see_connection() {  # line
+  local status
+  case "$1" in *'"mcpServer/startupStatus/updated"'*) ;; *) return 0 ;; esac
+  status=$(printf '%s' "$1" | jq -r '.params | select(.name == "brains") | .status' 2>/dev/null)
+  [ -z "$status" ] || CONNECTION="$status"
+}
+
 # One request to the app-server. The parameters come on stdin and not through a pipe
 # into this function, which would be a subshell. Sets ANSWER.
 CALL_ID=0
@@ -356,6 +365,7 @@ call() {  # method; params on stdin
   until=$((SECONDS + CALL_SECONDS))
   while [ "$SECONDS" -lt "$until" ]; do
     IFS= read -r -t "$CALL_SECONDS" line <&4 || return 1
+    see_connection "$line"
     case "$line" in *'"id":'"$CALL_ID"[,}]*) ;; *) continue ;; esac
     [ "$(printf '%s' "$line" | jq -r '.id // empty' 2>/dev/null)" = "$CALL_ID" ] || continue
     ANSWER="$line"
@@ -370,11 +380,11 @@ call() {  # method; params on stdin
 wait_for_brains() {
   local line until
   until=$((SECONDS + CONNECT_SECONDS))
-  while [ "$SECONDS" -lt "$until" ] && IFS= read -r -t "$CONNECT_SECONDS" line <&4; do
-    case "$line" in *'"mcpServer/startupStatus/updated"'*) ;; *) continue ;; esac
-    case "$(printf '%s' "$line" | jq -r '.params | select(.name == "brains") | .status' 2>/dev/null)" in ''|starting) ;; ready) return 0 ;; *) return 1 ;; esac
+  while :; do
+    case "$CONNECTION" in ''|starting) ;; ready) return 0 ;; *) return 1 ;; esac
+    [ "$SECONDS" -lt "$until" ] && IFS= read -r -t "$CONNECT_SECONDS" line <&4 || return 1
+    see_connection "$line"
   done
-  return 1
 }
 
 # Sets BRAINS_AT to a hash of the brains settings that Codex uses in a folder. ANSWER
@@ -500,6 +510,7 @@ try_turn() {  # record; uses THREAD
     # Written down before the first send: a later version of the filter could give another
     # id, and a turn that is stored would be stored again.
     id=$(printf '%s' "$TEXT" | sent_id "$turn" "$role") || return 6
+    [ -f "$1" ] || return 4   # deleted since: capture was turned off
     write_record "$1" "$turn" "$session" "$role" "$sha" "$len" "$at" "$since" "$store" "$id" "$cwd" "$file" || return 5
   fi
   now=$(date +%s)   # the server finds the first copy by the time of the turn
