@@ -9,6 +9,7 @@
 
 import "../no-banners.ts";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Brains } from "./server.ts";
@@ -45,7 +46,7 @@ class Rig {
   refuse: (args: any) => boolean = () => false;
   slow: (args: any) => boolean = () => false;
   slot = 1; margin = 0; call = 3; args = ["exec", "hello"];
-  codex = CODEX; path = process.env.PATH!; bash = Bun.which(process.env.BRAINS_TEST_BASH ?? "bash")!;
+  codex = CODEX; hookFile = HOOK; path = process.env.PATH!; bash = Bun.which(process.env.BRAINS_TEST_BASH ?? "bash")!;
   private stub: any;
   constructor(name: string) {
     this.dir = join(root, `${++rigs}-${name.replace(/\W+/g, "-").slice(0, 50)}`);
@@ -73,7 +74,7 @@ class Rig {
   async hook(event: object) {
     const p = Bun.spawn([this.codex, ...this.args], {
       env: { PATH: this.path, HOME: join(this.dir, "home"), CODEX_HOME: join(this.dir, "home"), PLUGIN_ROOT: PLUGIN, PLUGIN_DATA: join(this.dir, "state"),
-        BRAINS_STATE_DIR: join(this.dir, "state"), STUB_STATE: join(this.dir, "stub.json"), STUB_HOOK: HOOK, STUB_BASH: this.bash, TEST_SLOT: String(this.slot), TEST_MARGIN: String(this.margin), TEST_CALL: String(this.call), STUB_GONE: this.codex === CODEX ? "" : "1" },
+        BRAINS_STATE_DIR: join(this.dir, "state"), STUB_STATE: join(this.dir, "stub.json"), STUB_HOOK: this.hookFile, STUB_BASH: this.bash, TEST_SLOT: String(this.slot), TEST_MARGIN: String(this.margin), TEST_CALL: String(this.call), STUB_GONE: this.codex === CODEX ? "" : "1" },
       stdin: new Blob([JSON.stringify(event)]), stdout: "pipe", stderr: "pipe",
     });
     const started = Date.now();
@@ -249,6 +250,47 @@ test("a setting in one project does not hide the earlier one of another project"
   for (const p of projects) await r.turn("s2", "t3", "user", "two", { event: { cwd: p } });
   eq(r.kept(), []);
 });
+test("the server gets no hash of a secret, and the same id each time", async (r) => {
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+  const token = `ghp_${"FAKE".repeat(9)}`, text = `my token is ${token}`;
+  r.refuse = () => true;
+  await r.turn("s1", "t1", "user", text); await r.later();
+  const file = () => readFileSync(join(r.dir, "state", "unsent-codex", r.kept()[0]), "utf8");
+  eq(file().split("\t")[3], hash(text), "the hash that finds the turn stays in the record");
+  eq([file().includes(token), file().includes("t1:user:")], [false, true]);
+  const id = file().split("\t")[8];
+  eq(id, `t1:user:${hash("my token is [secret removed: github token]")}`);
+  // A new version of the filter must not change the id: the server may have stored the turn.
+  const lib = join(r.dir, "plugin"); cpSync(PLUGIN, lib, { recursive: true });
+  writeFileSync(join(lib, "hooks/lib/brains-secrets.jq"), 'def remove_secrets: "other";\n');
+  r.hookFile = join(lib, "hooks", "brains-codex-unsent.sh");
+  r.refuse = () => false; r.brains.calls = [];
+  await r.later();
+  eq(r.brains.calls.map((c) => [c.args.turn_id, c.args.turn_id.includes(hash(text))]), [[id, false]]);
+  eq([r.brains.stored.length, r.kept()], [1, []]);
+});
+test("nothing is sent when the secret filter fails, and the turn stays", async (r) => {
+  const lib = join(r.dir, "plugin"); cpSync(PLUGIN, lib, { recursive: true });
+  rmSync(join(lib, "hooks/lib/brains-secrets.jq"));
+  const real = r.hookFile; r.hookFile = join(lib, "hooks", "brains-codex-unsent.sh");
+  await r.turn("s1", "t1", "user", "one"); await r.later();
+  eq([r.brains.calls, r.kept().length], [[], 1]);
+  r.hookFile = real; await r.later();
+  eq([r.brains.of("alice"), r.kept()], [["one"], []]);
+});
+test("an empty answer is a refusal, so the text is not sent again", async (r) => {
+  r.brains.call = ((_: unknown, args: any) => { r.brains.calls.push({ args, account: "", answered: "" }); return ""; }) as any;
+  await r.turn("s1", "t1", "user", "one"); await r.later(); await r.later();
+  eq([r.brains.calls.length, r.kept()], [1, []]);
+});
+for (const [what, stub] of [["takes 20 seconds", { connect: 20_000 }], ["fails", { connectFails: true }]] as [string, object][])
+  test(`a turn stays when the connection to brains ${what}, and is stored once later`, async (r) => {
+    r.set(stub); r.call = 30;
+    await r.turn("s1", "t1", "user", "one", { first: true }); await r.later();
+    eq([r.brains.calls.length, r.kept().map((n) => n[0]), r.running()], [1, ["0"], []]);
+    r.set({ connect: 0, connectFails: false }); await r.later();
+    eq([r.brains.of("alice"), r.kept()], [["one"], []]);
+  });
 test("a slow connection to brains does not make a stored turn look like a later one", async (r) => {
   r.set({ connect: 6_000 }); r.call = 10;
   await r.turn("s1", "t1", "user", "one", { first: true }); await r.later();

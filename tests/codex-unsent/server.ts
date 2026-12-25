@@ -26,7 +26,7 @@ export class Brains {
     const mine = this.stored.filter((t) => t.account === account && t.session === args.session_id);
     if (again) {
       if (mine.some((t) => t.id === args.turn_id)) return '{"stored":true}';
-      const first = mine.find((t) => !t.id && t.role === args.role && t.content.trim() === args.content.trim() && t.at - at >= -5_000 && t.at - at <= 30_000);
+      const first = mine.find((t) => !t.id && t.role === args.role && t.content.trim() === args.content.trim() && t.at - at >= -5_000 && t.at - at < 6_000);
       if (first) { first.id = args.turn_id; return '{"stored":true}'; }
     }
     this.stored.push({ account, session: args.session_id, role: args.role, content: args.content, id: args.turn_id, at });

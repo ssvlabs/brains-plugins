@@ -47,7 +47,7 @@ for await (const chunk of Bun.stdin.stream()) {
     else if (m.method === "thread/start") {
       const status = (name: string, status: string) => say({ method: "mcpServer/startupStatus/updated", params: { threadId: "thread-1", name, status } });
       say({ id: m.id, result: { thread: { id: "thread-1" } } }); status("brains", "starting"); status("other", "ready");
-      connected = Bun.sleep(s.connect ?? 0).then(() => status("brains", "ready"));
+      connected = Bun.sleep(s.connect ?? 0).then(() => status("brains", s.connectFails ? "failed" : "ready"));
     }
     else if (m.method === "mcpServer/tool/call") {
       void toolCall(m, s);   // Codex reads the next request during a call

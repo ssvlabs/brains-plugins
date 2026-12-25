@@ -174,6 +174,14 @@ Or change it afterwards with `/plugin` → brains → Configure.
 This token is only for capture and the inbox. It is **not** how Claude Code authenticates the
 brains tools — that is `claude mcp login plugin:brains:brains` above.
 
+### Secrets in captured text
+
+Before a turn leaves your machine, the Claude Code plugin replaces the keys, tokens and passwords
+that it recognizes with a mark such as `[secret removed: github token]`. brains does the same when
+it receives a turn, which also covers Codex, whose capture sends the text itself. It recognizes
+known formats and clear cases such as `DB_PASSWORD=` or a password in a connection string. It does
+not recognize every password, so do not rely on it to keep a secret out of brains.
+
 ### Turns that could not be sent
 
 When brains cannot be reached, the plugin keeps a short note of each turn it could not save and

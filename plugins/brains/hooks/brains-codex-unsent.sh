@@ -10,7 +10,8 @@
 #
 #   unsent-codex/<tries>-<ms>-<pid>   one turn: turn id, session, role, hash, length,
 #                                     time, start of the Codex process, where Codex
-#                                     keeps its sign-in, folder, transcript
+#                                     keeps its sign-in, the id that the server gets
+#                                     ("-" before the first send), folder, transcript
 #   unsent-codex/.run                 when the last send started
 #   unsent-codex/.lock                the pid of the send that runs now
 #   unsent-codex/.skip                where the next send goes on, after one that stored nothing
@@ -20,7 +21,9 @@
 # FOUR INVARIANTS:
 #
 #   C1. No chat text and no token is written here, and no Codex sign-in is read.
-#       Directories are 700 and files are 600.
+#       Directories are 700 and files are 600. The hash of the full text stays in the
+#       record: it finds the text again, and its reader could try passwords. The server
+#       gets a hash of the text without its secrets.
 #   C2. A turn is recorded only while both capture hooks are trusted and on, and the
 #       sender asks Codex for that again. When they are off, the records are deleted.
 #   C3. A turn goes only to the account that made it. The server stores it only when the
@@ -254,9 +257,23 @@ record() {  # hook input; the text stays out of every argument list
   sha=$(printf '%s' "$1" | jq -j "$_UNSENT_NORM"'(if .hook_event_name == "UserPromptSubmit" then .prompt else .last_assistant_message end) | norm' 2>/dev/null | _unsent_sha)
   [ -n "$sha" ] && private_dir || return 1
   ( umask 077
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$turn" "$session" "$role" "$sha" "$len" \
-      "$((ms / 1000))" "$since" "$(sign_in_store)" "$cwd" "$file" >"$DIR/.new.$$" &&
-      mv -f "$DIR/.new.$$" "$DIR/0-$ms-$$" ) 2>/dev/null
+    write_record "$DIR/0-$ms-$$" "$turn" "$session" "$role" "$sha" "$len" \
+      "$((ms / 1000))" "$since" "$(sign_in_store)" - "$cwd" "$file" ) 2>/dev/null
+}
+
+write_record() {  # path, fields
+  local to
+  to="$1"; shift
+  ( umask 077; IFS=$'\t'; printf '%s\n' "$*" >"$DIR/.new.$$" && mv -f "$DIR/.new.$$" "$to" ) 2>/dev/null
+}
+
+# The id that the server gets. It keeps the id with the turn, so the hash is of the text
+# without its secrets. The text itself is sent as it is: the server filters it in the same
+# way as the one from the first request, so it finds that one.
+sent_id() {  # turn id, role; the text as a JSON string on stdin
+  local text sha
+  text=$(jq -L "$HOOK_DIR/lib" -j "include \"brains-secrets\"; $_UNSENT_NORM remove_secrets | norm" 2>/dev/null) &&
+    [ -n "$text" ] && sha=$(printf '%s' "$text" | _unsent_sha) && [ -n "$sha" ] && printf '%s:%s:%s' "$1" "$2" "$sha"
 }
 
 # The time decides, and not a clock slot: two hooks on both sides of a slot's end would
@@ -347,15 +364,17 @@ call() {  # method; params on stdin
   return 1
 }
 
-# Waits for Codex's connection to brains. Otherwise the first call waits for it, and the turn
-# in it looks later than it is by that time, so the server does not find its first copy.
+# True when Codex is connected to brains. Without the connection the first call waits for it,
+# and the turn in it looks later than it is by that time, so the server does not find its
+# first copy and stores the turn twice.
 wait_for_brains() {
   local line until
   until=$((SECONDS + CONNECT_SECONDS))
   while [ "$SECONDS" -lt "$until" ] && IFS= read -r -t "$CONNECT_SECONDS" line <&4; do
     case "$line" in *'"mcpServer/startupStatus/updated"'*) ;; *) continue ;; esac
-    case "$(printf '%s' "$line" | jq -r '.params | select(.name == "brains") | .status' 2>/dev/null)" in ''|starting) ;; *) return 0 ;; esac
+    case "$(printf '%s' "$line" | jq -r '.params | select(.name == "brains") | .status' 2>/dev/null)" in ''|starting) ;; ready) return 0 ;; *) return 1 ;; esac
   done
+  return 1
 }
 
 # Sets BRAINS_AT to a hash of the brains settings that Codex uses in a folder. ANSWER
@@ -427,7 +446,7 @@ send_all() {  # directory for the pipes
   # Again, because the settings can have changed before Codex read them.
   if changes_brains "$CONFIG"; then log "not sent: the settings changed the brains server"; return 0; fi
 
-  wait_for_brains
+  wait_for_brains || return 1
   sent=0; refused=0; other=0; streak=0; failed=""
   # After a run in which nothing was stored, the first turn is a probe. When it fails
   # again, go on with the turn that the last run did not reach.
@@ -463,12 +482,13 @@ send_all() {  # directory for the pipes
 }
 
 # 0 stored, 1 refused by the server, 2 not a turn of this sign-in or not readable,
-# 3 failed, 4 too young, 5 the settings of its folder cannot be read, which costs no try,
-# 6 its text is not in the session file.
+# 3 failed, 4 too young, 5 its settings cannot be read or its record not be written, which
+# costs no try,
+# 6 its text is not in the session file, or the secret filter failed.
 try_turn() {  # record; uses THREAD
-  local turn session role sha len at since store cwd file now
+  local turn session role sha len at since store id cwd file now
   [ -f "$1" ] && [ ! -L "$1" ] || return 4
-  IFS=$'\t' read -r turn session role sha len at since store cwd file <"$1"
+  IFS=$'\t' read -r turn session role sha len at since store id cwd file <"$1"
   now=$(date +%s)
   case "$at$since$len" in ''|*[!0-9]*) return 2 ;; esac
   [ "$at" -le $((now - MIN_AGE)) ] || return 4
@@ -476,12 +496,20 @@ try_turn() {  # record; uses THREAD
   own_brains "$cwd" "$file"
   case "$?" in 1) return 2 ;; 2) return 5 ;; esac
   read_text "$turn" "$role" "$sha" "$len" "$file" || return 6
+  if [ "$id" = "-" ]; then
+    # Written down before the first send: a later version of the filter could give another
+    # id, and a turn that is stored would be stored again.
+    id=$(printf '%s' "$TEXT" | sent_id "$turn" "$role") || return 6
+    write_record "$1" "$turn" "$session" "$role" "$sha" "$len" "$at" "$since" "$store" "$id" "$cwd" "$file" || return 5
+  fi
   now=$(date +%s)   # the server finds the first copy by the time of the turn
-  call mcpServer/tool/call < <(printf '%s' "$TEXT" | jq -c --arg t "$THREAD" --arg s "$session" --arg r "$role" --arg id "$turn:$role:$sha" \
+  call mcpServer/tool/call < <(printf '%s' "$TEXT" | jq -c --arg t "$THREAD" --arg s "$session" --arg r "$role" --arg id "$id" \
     --argjson age "$((now - at))" --argjson client "$((now - since + MARGIN_SECONDS))" \
     '{threadId: $t, server: "brains", tool: "ingest_chat_turn", arguments:
       {session_id: $s, role: $r, content: ., client: "codex", turn_id: $id, age_seconds: $age, client_age_seconds: $client}}' 2>/dev/null) || return 3
-  case "$(printf '%s' "$ANSWER" | jq -r 'select(.result.isError != true) | .result.content[0].text | fromjson | .stored' 2>/dev/null)" in
+  # An empty answer is a refusal too: this token may not save turns.
+  case "$(printf '%s' "$ANSWER" | jq -r 'select(.result.isError != true) | .result.content[0].text
+      | if . == "" then false else fromjson | .stored end' 2>/dev/null)" in
     true) return 0 ;;
     false) return 1 ;;
   esac
@@ -502,7 +530,7 @@ send_in_background() {
   if ! send_allowed || ! ( umask 077; date +%s >"$DIR/.run.$$" && mv -f "$DIR/.run.$$" "$DIR/.run" ) 2>/dev/null ||
      ! tmp=$(umask 077; mktemp -d "$DIR/.pipes.XXXXXX"); then unlock_send; return 0; fi
   SECONDS=0
-  send_all "$tmp" || log "codex app-server did not answer: the unsent turns stay"
+  send_all "$tmp" || log "codex app-server did not answer or did not reach brains: the unsent turns stay"
   exec 3>&- 4<&-
   [ -z "$APP_PID" ] || { sleep 1; kill "$APP_PID"; } 2>/dev/null
   unlock_send
