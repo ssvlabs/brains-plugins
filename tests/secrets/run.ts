@@ -31,6 +31,9 @@ const REMOVED: [string, string][] = [
   [`Password: \r\n${FAKE}\r\nnext`, "Password: \r\n[secret removed: password]\r\nnext"],
   [`**Password:**\n\n\`${FAKE}\`\nDB_PASSWORD=\n${FAKE}`, "**Password:**\n\n`[secret removed: password]`\nDB_PASSWORD=\n[secret removed: password]"],
   [`api_key:\n\`\`\`\n${LONG}\n\`\`\``, "api_key:\n```\n[secret removed: api key]\n```"],
+  [`The password is: ${FAKE}\nthe password is Kq7z${FAKE}\nThe access token is:\n${LONG}`, "The password is: [secret removed: password]\nthe password is [secret removed: password]\nThe access token is:\n[secret removed: api key]"],
+  [`Password (staging): ${FAKE}\nJWT_SECRET: ${"a3f1".repeat(16)}\nPasswort: ${FAKE}`, "Password (staging): [secret removed: password]\nJWT_SECRET: [secret removed: password]\nPasswort: [secret removed: password]"],
+  [`| Password | ${FAKE} |\n\n| user | password |\r\n|---|---|\r\n| al | ${FAKE} |\r\n| bob | a\\|${FAKE} |`, "| Password | [secret removed: password] |\n\n| user | password |\r\n|---|---|\r\n| al | [secret removed: password] |\r\n| bob | [secret removed: password] |"],
   ["password: YourPassword2024", "password: [secret removed: password]"],
   [`const apiKey = "${LONG}";`, 'const apiKey = "[secret removed: api key]";'],
 ];
@@ -40,6 +43,8 @@ const KEPT = [
   "ssh-ed25519 " + "AAAAC3NzaC1lZDI1NTE5" + "Ab1".repeat(14), "0x52908400098527886E0F7030069857D2E4169EE7",
   "password: ChangeMe123", "api_key: ExampleKey123456789", "password: YourPassword123 password:\nChangeMe123",
   "Password:\nat least 12 characters", "Token:\nThe token is valid for 24 hours.", "DB_PASSWORD=\nDB_HOST=db1.example.com", "password:\n- min 8 characters",
+  "the password is required, the password is SHA256-hashed", "Password (min 8 characters): required", "| password | varchar(255) | NOT NULL |",
+  "| SHOW_PASSWORD=false | hides the field |", "cat a | grep password | sha256sum | cut -c1", "a | b\\|c",
   "DB_PASSWORD=$DB_PASSWORD TOKEN=$(cat token)", "PWD=/home/x1 DB_PASSWORD=${VAR} password = getPassword1()", "const password = req.body.password;",
   'password: "Must be at least 8 characters"', "[secret removed: github token]",
 ];
