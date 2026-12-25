@@ -1800,6 +1800,9 @@ for (const signal of [
   "`confidence: \"weak\"` means that the relevance check rejected every candidate",
   "If none fits, treat the answer as empty and make a different call",
   "Never report a weak item as the answer from its title or snippet alone.",
+  "After a call comes back empty, or with nothing clearly relevant, make the next one *different*",
+  "comes back empty or with nothing that fits — not after one empty call.",
+  "If a search or list returns nothing that fits for something that should exist",
 ]) {
   assert(readSkillNormalized.includes(signal), `brains-read is missing the weak answer rule: ${signal}`);
 }
