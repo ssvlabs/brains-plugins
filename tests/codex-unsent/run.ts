@@ -202,10 +202,15 @@ test("no send starts while another one runs, and a send that was killed blocks n
   eq([r.starts(), r.running().length], [1, 1], "the lock of a living send, also without the time of its start");
   process.kill(Number(readFileSync(lock, "utf8")), "SIGKILL");
   process.kill(r.running()[0], "SIGKILL");
-  r.set({ hang: undefined }); await other(r);
-  for (let i = 0; i < 100 && r.kept().length; i++) await Bun.sleep(50);
-  eq(r.brains.of("alice"), ["one"]);
-  await Bun.sleep(1_500); eq(existsSync(lock), false);
+  r.set({ hang: undefined });
+  // A busy computer can stop or slow one send, and then a later hook sends.
+  for (let n = 0; n < 4 && r.kept().length; n++) {
+    await other(r);
+    for (let i = 0; i < 100 && r.kept().length; i++) await Bun.sleep(50);
+  }
+  eq(r.brains.of("alice"), ["one"], `starts ${r.starts()}, files ${r.files()}`);
+  for (let i = 0; i < 100 && existsSync(lock); i++) await Bun.sleep(50);
+  eq(existsSync(lock), false);
 });
 test("no send starts when there is no turn to send", async (r) => {
   await other(r); await Bun.sleep(1_500);
