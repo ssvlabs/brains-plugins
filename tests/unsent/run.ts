@@ -55,6 +55,7 @@ class Rig {
   probes = 0;
   probe: (n: number) => "ok" | "slow" | "portal" | number = () => "ok";
   forbidden = new Set<string>();            // tokens that may not write
+  deletedAt?: string;                       // when the user deleted the chat permanently
   private open: Record<string, number> = {};
   overlaps = 0;                             // turns of one session that were in progress together
   problems: string[] = [];
@@ -126,6 +127,8 @@ class Rig {
     const id = this.knowsIds ? body.turn_id : undefined;
     const last = turns.filter((t) => t.session === body.session_id).at(-1);
     const ts = body.ts ?? new Date().toISOString();
+    if (id && this.deletedAt && Date.parse(ts) <= Date.parse(this.deletedAt))
+      return Response.json({ ok: true, page_id: 0, deduped: true, account: this.key(account) });
     const repeat = (id && turns.some((t) => t.session === body.session_id && t.id === id)) ||
       (last && !(id && last.id) && last.role === body.role && last.content === body.content &&
         Math.abs(Date.parse(ts) - Date.parse(last.ts!)) < 30_000);
@@ -147,6 +150,10 @@ class Rig {
     }
     writeFileSync(file, source);
     this.hooks = join(this.dir, "brains", "hooks");
+  }
+  // Hooks with this environment make their turns at a fixed time.
+  at(time: string) {
+    return this.before("jq", `case "$2" in "now "*) p="${Date.parse(time) / 1000 + 0.0005} \${2#now}"; shift 2; set -- -nr "$p" "$@" ;; esac`);
   }
   // The secret filter of this case. The cases run at the same time, so none may change the shared copy.
   filter() {
@@ -258,6 +265,25 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.same("all turns, once, in order", r.texts("s"), pair(1, 2, 3, 4, 5, 6));
     r.same("no record is left", r.records().length, 0);
     r.check("the late turns keep their own time", r.stored.alice.every((t, i, a) => i === 0 || a[i - 1].ts! <= t.ts!), r.stored.alice.map((t) => t.ts));
+  },
+  "a turn from the same second as a permanent delete of its chat is stored only when it is newer": async (r) => {
+    r.deletedAt = "2026-12-25T14:05:34.234Z";
+    await r.user("s", "before", { env: r.at("2026-12-25T14:05:34.007Z") }); await r.idle();
+    await r.user("s", "after", { env: r.at("2026-12-25T14:05:34.586Z") }); await r.idle();
+    r.same("stored", r.stored.alice, [{ session: "s", role: "user", content: "after", id: r.requests[1].body.turn_id, ts: "2026-12-25T14:05:34.586Z" }]);
+    r.same("the time has three digits", r.requests[0].body.ts, "2026-12-25T14:05:34.007Z");
+    r.same("each was sent once, and no record is left", [r.requests.length, r.records().length], [2, 0]);
+  },
+  "a record of an earlier version, with a time in whole seconds, keeps its time and id": async (r) => {
+    r.answer = () => "store-then-stall";
+    await r.user("s", "question 1"); await r.idle();
+    const [record] = r.records(), old = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+    r.edit(record, 3, old);
+    r.answer = () => "ok";
+    await r.user("s", "question 2"); await r.idle();
+    r.same("once", r.texts("s"), ["question 1", "question 2"]);
+    const [first, second] = r.requests.filter((q) => q.body.content === "question 1").map((q) => q.body);
+    r.same("the same id, and the time of the record", [second.turn_id, second.ts], [first.turn_id, old]);
   },
   "the current server, which knows no turn ids, also gets each turn once": async (r) => {
     r.knowsIds = false;

@@ -175,7 +175,8 @@ unsent_add() {  # session, prompt id, transcript, role, content
   sha=$(printf '%s' "$5" | jq -Rsj "$_UNSENT_NORM norm" 2>/dev/null | _unsent_sha)
   len=$(printf '%s' "$5" | jq -Rs "$_UNSENT_NORM norm | length" 2>/dev/null)
   path=$(printf '%s' "$3" | _unsent_sha)
-  stamp=$(jq -nr 'now | "\(. * 1000 | floor) \(floor | todate)"' 2>/dev/null)
+  # With milliseconds: the server compares the time with the one of a permanent delete of the chat.
+  stamp=$(jq -nr 'now * 1000 | floor | "\(.) \(. / 1000 | floor | todate | rtrimstr("Z")).\(1000 + . % 1000 | tostring[1:])Z"' 2>/dev/null)
   ms="${stamp%% *}"; ts="${stamp#* }"
   [ -n "$fp" ] && [ -n "$sha" ] && [ -n "$path" ] && [ "${len:-0}" -gt 0 ] || return 1
   case "$ms" in ''|*[!0-9]*) return 1 ;; esac
