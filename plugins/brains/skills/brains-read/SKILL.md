@@ -80,7 +80,12 @@ Every response from the four arms (`query_pages` / `query_rows` /
 `items` in ranked order, `count` = its length, and `fetch_with` naming the tool
 and handle that reads one item in full. Some arms add `approximate` (results may
 be incomplete under the current scope) and `candidates` (how many were ranked
-before the cutoff). Treat any other field as informational, not as contract.
+before the cutoff). Treat any other field as informational, not as contract, except
+`confidence`.
+
+`confidence: "weak"` means that the relevance check rejected every candidate, and
+`items` holds only the nearest few. Open one to check it, or say that nothing
+matched. Never report a weak item as the answer from its title or snippet alone.
 
 ### 5. Compatibility
 
@@ -110,7 +115,7 @@ nothing clearly relevant, make the next one *different*: turn `vec` back on if
 it was keyword-only, relax the cutoff if it was semantic (`query_pages` rejects
 `cutoff` on `legs.vec:false`; the other arms ignore it), add or drop a scope, or
 switch collection. Say "found nothing" only after the right arm, well scoped,
-comes back empty — not after one empty call.
+comes back empty or with nothing that fits — not after one empty call.
 
 "Different" has a limit for live provider searches (`fetch_from_integration`,
 or an install's search action via `act_on_integration`): after ~5 empty
