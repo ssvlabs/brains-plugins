@@ -1795,6 +1795,14 @@ for (const signal of [
 ]) {
   assert(readSkillNormalized.includes(signal), `brains-read is missing the query_pages routing: ${signal}`);
 }
+// A weak answer has items, so without this rule an agent reports the nearest one as a match, or stops after one call.
+for (const signal of [
+  "`confidence: \"weak\"` means that the relevance check rejected every candidate",
+  "If none fits, treat the answer as empty and make a different call",
+  "Never report a weak item as the answer from its title or snippet alone.",
+]) {
+  assert(readSkillNormalized.includes(signal), `brains-read is missing the weak answer rule: ${signal}`);
+}
 const OUTLOOK_PERSONAL_CAVEAT =
   "`search_messages` to find mail (Microsoft 365 accounts only; on an outlook.com or hotmail.com account use `query_emails` or `list_messages` on one folder)";
 assert(

@@ -84,8 +84,10 @@ before the cutoff). Treat any other field as informational, not as contract, exc
 `confidence`.
 
 `confidence: "weak"` means that the relevance check rejected every candidate, and
-`items` holds only the nearest few. Open one to check it, or say that nothing
-matched. Never report a weak item as the answer from its title or snippet alone.
+`items` holds only the nearest few. Open the ones that can fit. If none fits, treat
+the answer as empty and make a different call (see "Multi-step" below) before you
+say that nothing matched. Never report a weak item as the answer from its title or
+snippet alone.
 
 ### 5. Compatibility
 
@@ -110,7 +112,7 @@ out dependent calls in parallel. E.g. "what's on my plate from Noah?" →
 `get_page` → summarize.
 
 The same call twice against the same data is a bug (re-running after
-`fetch_from_integration` is the exception). After a call comes back empty with
+`fetch_from_integration` is the exception). After a call comes back empty, or with
 nothing clearly relevant, make the next one *different*: turn `vec` back on if
 it was keyword-only, relax the cutoff if it was semantic (`query_pages` rejects
 `cutoff` on `legs.vec:false`; the other arms ignore it), add or drop a scope, or
@@ -129,7 +131,7 @@ up…"* Use the page `title` + `type`. Never invent slugs or IDs.
 
 ## When it comes up empty
 
-If a search or list returns nothing for something that should exist, the cron
+If a search or list returns nothing that fits for something that should exist, the cron
 ingestor may be behind. Pull on demand, then re-run your read.
 
 **Gmail, Calendar, Drive:**
