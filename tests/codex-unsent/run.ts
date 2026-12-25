@@ -21,7 +21,7 @@ const HOOK = join(PLUGIN, "hooks", "brains-codex-unsent.sh");
 {
   // The waits are for a real day; nothing else differs.
   let s = readFileSync(HOOK, "utf8");
-  for (const [a, b] of [["\nMIN_AGE=60 ", "\nMIN_AGE=1 "], ["\nMARGIN_SECONDS=70 ", "\nMARGIN_SECONDS=${TEST_MARGIN:-0} "], ["\nSLOT_SECONDS=600 ", "\nSLOT_SECONDS=${TEST_SLOT:-1} "], ["\nRUN_SECONDS=45\n", "\nRUN_SECONDS=8\n"], ["\nCALL_SECONDS=20\n", "\nCALL_SECONDS=${TEST_CALL:-3}\n"]]) {
+  for (const [a, b] of [["\nMIN_AGE=60 ", "\nMIN_AGE=1 "], ["\nMARGIN_SECONDS=70 ", "\nMARGIN_SECONDS=${TEST_MARGIN:-0} "], ["\nSLOT_SECONDS=600 ", "\nSLOT_SECONDS=${TEST_SLOT:-1} "], ["\nRUN_SECONDS=45\n", "\nRUN_SECONDS=${TEST_RUN:-8}\n"], ["\nCALL_SECONDS=20\n", "\nCALL_SECONDS=${TEST_CALL:-3}\n"]]) {
     if (s.split(a).length !== 2) throw new Error(`${JSON.stringify(a)} moved; update this suite`);
     s = s.replace(a, b);
   }
@@ -45,7 +45,7 @@ class Rig {
   status = 200;
   refuse: (args: any) => boolean = () => false;
   slow: (args: any) => boolean = () => false;
-  slot = 1; margin = 0; call = 3; args = ["exec", "hello"];
+  slot = 1; margin = 0; call = 3; run = 8; args = ["exec", "hello"];
   codex = CODEX; hookFile = HOOK; path = process.env.PATH!; bash = Bun.which(process.env.BRAINS_TEST_BASH ?? "bash")!;
   private stub: any;
   constructor(name: string) {
@@ -74,7 +74,7 @@ class Rig {
   async hook(event: object) {
     const p = Bun.spawn([this.codex, ...this.args], {
       env: { PATH: this.path, HOME: join(this.dir, "home"), CODEX_HOME: join(this.dir, "home"), PLUGIN_ROOT: PLUGIN, PLUGIN_DATA: join(this.dir, "state"),
-        BRAINS_STATE_DIR: join(this.dir, "state"), STUB_STATE: join(this.dir, "stub.json"), STUB_HOOK: this.hookFile, STUB_BASH: this.bash, TEST_SLOT: String(this.slot), TEST_MARGIN: String(this.margin), TEST_CALL: String(this.call), STUB_GONE: this.codex === CODEX ? "" : "1" },
+        BRAINS_STATE_DIR: join(this.dir, "state"), STUB_STATE: join(this.dir, "stub.json"), STUB_HOOK: this.hookFile, STUB_BASH: this.bash, TEST_SLOT: String(this.slot), TEST_MARGIN: String(this.margin), TEST_CALL: String(this.call), TEST_RUN: String(this.run), STUB_GONE: this.codex === CODEX ? "" : "1" },
       stdin: new Blob([JSON.stringify(event)]), stdout: "pipe", stderr: "pipe",
     });
     const started = Date.now();
@@ -285,7 +285,7 @@ test("an empty answer is a refusal, so the text is not sent again", async (r) =>
 });
 for (const [what, stub] of [["takes 20 seconds", { connect: 20_000 }], ["fails", { connectFails: true }]] as [string, object][])
   test(`a turn stays when the connection to brains ${what}, and is stored once later`, async (r) => {
-    r.set(stub); r.call = 30;
+    r.set(stub); r.call = 20; r.run = 45;   // the real limits
     await r.turn("s1", "t1", "user", "one", { first: true }); await r.later();
     eq([r.brains.calls.length, r.kept().map((n) => n[0]), r.running()], [1, ["0"], []]);
     r.set({ connect: 0, connectFails: false }); await r.later();
