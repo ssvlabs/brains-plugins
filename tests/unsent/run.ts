@@ -12,7 +12,8 @@
 
 import "../no-banners.ts";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -146,6 +147,11 @@ class Rig {
     }
     writeFileSync(file, source);
     this.hooks = join(this.dir, "brains", "hooks");
+  }
+  // The secret filter of this case. The cases run at the same time, so none may change the shared copy.
+  filter() {
+    if (this.hooks === HOOKS) throw new Error("call limits() before you change the filter");
+    return join(this.hooks, "lib", "brains-secrets.jq");
   }
   // A command that runs before the real one, from a folder that comes first in PATH.
   before(command: string, script: string) {
@@ -1079,6 +1085,282 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     const b = await r.reply("s", a.prompt_id, "answer 1");
     r.check("both hooks return at once", a.ms < 15_000 && b.ms < 15_000, [a.ms, b.ms]);
     await r.down(); await r.idle();
+  },
+  "a secret does not leave the machine, in a turn, a reply or a turn sent later": async (r) => {
+    const key = "ghp_" + "FAKE".repeat(9), mark = "[secret removed: github token]";
+    const first = await r.user("s", `use ${key} here`); await r.idle();
+    await r.reply("s", first.prompt_id, `I used ${key}.`); await r.idle();
+    await r.down();
+    const second = await r.user("s", `again ${key}`); await r.idle();
+    await r.reply("s", second.prompt_id, `password: FAKEfake0 and ${key}`); await r.idle();
+    r.up();
+    await r.turn("s", 3);
+    await r.user("s", `no record ${key}`, { noId: true }); await r.idle();
+    r.same("each turn, once, with a mark", r.texts("s"), [`use ${mark} here`, `I used ${mark}.`, `again ${mark}`,
+      `password: [secret removed: password] and ${mark}`, ...pair(3), `no record ${mark}`]);
+    r.check("no request has it", !/FAKE/.test(JSON.stringify(r.requests)), r.requests);
+    r.check("no log line has it", !/FAKE/.test(r.log()), r.log());
+    r.same("no record is left", r.records().length, 0);
+  },
+  "the id that leaves the machine says nothing about a removed secret": async (r) => {
+    const ids: string[] = [];
+    for (const [i, word] of ["FAKEfake0", "FAKEfake1"].entries()) {
+      const session = `s${i}`, prompt_id = "55555555-0000-4000-8000-000000000000", prompt = `password: ${word}`;
+      await r.hook({ session_id: session, transcript_path: r.transcript(session), prompt_id, prompt }); await r.idle();
+      ids.push(r.stored.alice.find((t) => t.session === session)!.id!);
+    }
+    r.check("the same id for two passwords", ids[0] && ids[0] === ids[1], ids);
+    r.check("the id names its prompt and role, and ends in a hash", /^55555555-0000-4000-8000-000000000000:user:k[0-9a-f]{16}$/.test(ids[0]), ids);
+  },
+  "a turn keeps its id when the filter changes between two tries": async (r) => {
+    r.limits({});
+    const file = r.filter();
+    r.answer = () => "store-then-stall";
+    await r.user("s", "password: FAKEfake0"); await r.idle();
+    r.answer = () => "ok";
+    writeFileSync(file, readFileSync(file, "utf8").replace("[secret removed: ", "[other mark: "));
+    await r.turn("s", 2);
+    const ids = r.requests.filter((q) => q.body.content.startsWith("password")).map((q) => q.body.turn_id);
+    r.check("sent two times with one id", ids.length === 2 && ids[0] === ids[1], ids);
+    r.same("stored once", r.texts("s"), ["password: [secret removed: password]", ...pair(2)]);
+  },
+  "a turn without a secret keeps its id when a later filter finds one": async (r) => {
+    r.limits({});
+    const file = r.filter();
+    const full = readFileSync(file, "utf8");
+    writeFileSync(file, "def remove_secrets: .;\n");
+    r.answer = () => "store-then-stall";
+    await r.user("s", "password: FAKEfake0"); await r.idle();
+    r.answer = () => "ok";
+    writeFileSync(file, full);
+    await r.turn("s", 2);
+    const ids = r.requests.filter((q) => q.body.content.startsWith("password")).map((q) => q.body.turn_id);
+    r.check("sent two times with one id", ids.length === 2 && ids[0] === ids[1], ids);
+  },
+  "a record of the version without a filter does not send the hash of a secret": async (r) => {
+    await r.down();
+    const secret = await r.user("s", "password: FAKEfake0"); await r.idle();
+    const plain = await r.user("t", "question 1"); await r.idle();
+    const old: string[] = [];
+    for (const file of r.records()) {
+      const fields = readFileSync(file, "utf8").split("\t");
+      old.push(`${[secret, plain][file.includes("/t/") ? 1 : 0].prompt_id}:user:${fields[2]}`);
+      fields[0] = old.at(-1)!;
+      writeFileSync(file, fields.join("\t"));
+    }
+    r.up();
+    await r.reply("s", secret.prompt_id, "answer 1"); await r.idle();
+    await r.reply("t", plain.prompt_id, "answer 1"); await r.idle();
+    const id = (session: string) => r.stored.alice.find((t) => t.session === session && t.role === "user")!.id!;
+    r.same("two old records", old.length, 2);
+    for (const [session, turn] of [["s", secret], ["t", plain]] as const)
+      r.check(`a new id with the key in ${session}`, id(session).startsWith(`${turn.prompt_id}:user:k`) && !old.includes(id(session)), [id(session), old]);
+    r.same("all are stored", [r.texts("s").length, r.texts("t").length], [2, 2]);
+  },
+  "the hash in the id needs the key of the computer, which is never sent": async (r) => {
+    const file = join(r.state, "turn-id-key"), prompt = "pin 4711";
+    const prompt_id = "55555555-0000-4000-8000-000000000000";
+    const id = async (session: string) => {
+      await r.hook({ session_id: session, transcript_path: r.transcript(session), prompt_id, prompt }); await r.idle();
+      return r.stored.alice.find((t) => t.session === session)!.id!;
+    };
+    const first = await id("s0"), key = readFileSync(file, "utf8");
+    r.check("a random key", /^[0-9a-f]{64}\n$/.test(key), key.length);
+    r.same("only the user can read it", statSync(file).mode & 0o777, 0o600);
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+    r.same("the hash", first, `${prompt_id}:user:k${sha(key + prompt)}`);
+    r.same("the same turn has the same id", await id("s1"), first);
+    r.same("the key stays", readFileSync(file, "utf8"), key);
+    rmSync(file);
+    r.check("another key gives another id", await id("s2") !== first, first);
+    const sent = JSON.stringify(r.requests);
+    r.check("no key in a request or in the log", ![key, readFileSync(file, "utf8")].some((k) => (sent + r.log()).includes(k.trim())), "");
+    r.same("no other file of the key", readdirSync(r.state).filter((f) => f.startsWith("turn-id-key")), ["turn-id-key"]);
+  },
+  "a turn that is recorded two times is stored one time": async (r) => {
+    const prompt_id = "55555555-0000-4000-8000-000000000000", turn = { session_id: "s", transcript_path: r.transcript("s"), prompt_id, prompt: "question 1" };
+    await r.hook(turn); await r.idle();
+    await r.hook(turn); await r.idle();
+    const ids = r.requests.filter((q) => q.body.content).map((q) => q.body.turn_id);
+    r.check("two requests with one id", ids.length === 2 && ids[0] === ids[1], ids);
+    r.same("stored once", r.texts("s"), ["question 1"]);
+  },
+  "hooks that start together use one key": async (r) => {
+    const prompt_id = "55555555-0000-4000-8000-000000000000";
+    const sessions = ["s0", "s1", "s2", "s3", "s4", "s5"];
+    // Each one is ready with its key at another time, and after all have seen that there is none.
+    const env = r.before("od", "sleep 1.$((RANDOM % 9))");
+    await Promise.all(sessions.map((session_id) => r.hook({ session_id, transcript_path: r.transcript(session_id), prompt_id, prompt: "question 1" }, env)));
+    await r.idle();
+    const ids = r.stored.alice.map((t) => t.id);
+    r.check("one id", ids.length === 6 && new Set(ids).size === 1, ids);
+  },
+  "a key file that is not valid is replaced by a new key": async (r) => {
+    const file = join(r.state, "turn-id-key"), target = join(r.dir, "other"), zeros = "0".repeat(64) + "\n";
+    const prompt_id = "55555555-0000-4000-8000-000000000000";
+    const id = async (session: string) => {
+      await r.hook({ session_id: session, transcript_path: r.transcript(session), prompt_id, prompt: "question 1" }); await r.idle();
+      return r.stored.alice.find((t) => t.session === session)!.id!;
+    };
+    const bad: [string, () => void][] = [
+      ["empty", () => writeFileSync(file, "")],
+      ["not whole", () => writeFileSync(file, "0123")],
+      ["other text", () => writeFileSync(file, "z".repeat(64) + "\n")],
+      ["a link", () => { writeFileSync(target, zeros); symlinkSync(target, file); }],
+      ["a link to nothing", () => symlinkSync(join(r.dir, "nothing"), file)],
+    ];
+    const keys = new Set<string>();
+    for (const [i, [name, make]] of bad.entries()) {
+      rmSync(file, { force: true }); make();
+      const first = await id(`a${i}`), key = readFileSync(file, "utf8");
+      r.check(`${name}: a new key`, /^[0-9a-f]{64}\n$/.test(key) && key !== zeros && lstatSync(file).isFile(), key.length);
+      r.same(`${name}: the same turn has the same id`, await id(`b${i}`), first);
+      keys.add(key);
+    }
+    r.same("each key is another one", keys.size, bad.length);
+    r.same("the target of the link stays", readFileSync(target, "utf8"), zeros);
+    r.same("no copy is left", readdirSync(r.state).filter((f) => f.startsWith("turn-id-key")), ["turn-id-key"]);
+  },
+  "a hook does not replace the key that another one just repaired": async (r) => {
+    const file = join(r.state, "turn-id-key"), key = "ab".repeat(32) + "\n", count = join(r.dir, "reads");
+    writeFileSync(file, "0123");
+    // The other hook puts its key there after the first read of the damaged file.
+    const env = r.before("cat", `case "$*" in *turn-id-key) echo x >>${count}; [ "$(wc -l <${count})" -ne 2 ] || printf '${key.trim()}\\n' >${file} ;; esac`);
+    await r.user("s", "question 1", { env }); await r.idle();
+    r.same("the key of the other hook stays", readFileSync(file, "utf8"), key);
+    const sha = createHash("sha256").update(key + "question 1").digest("hex").slice(0, 16);
+    r.check("and is used", r.stored.alice[0].id!.endsWith(`:k${sha}`), r.stored.alice);
+  },
+  "hooks that repair the key together use one key": async (r) => {
+    writeFileSync(join(r.state, "turn-id-key"), "0123");
+    const prompt_id = "55555555-0000-4000-8000-000000000000", sessions = ["s0", "s1", "s2", "s3", "s4", "s5"];
+    // All have read the damaged file before the first one repairs it.
+    const env = r.before("cat", 'case "$*" in *turn-id-key) sleep 0.$((RANDOM % 5)) ;; esac');
+    await Promise.all(sessions.map((session_id) => r.hook({ session_id, transcript_path: r.transcript(session_id), prompt_id, prompt: "question 1" }, env)));
+    await r.idle();
+    const ids = r.stored.alice.map((t) => t.id);
+    r.check("one id", ids.length === 6 && new Set(ids).size === 1, ids);
+    r.same("nothing else is left", readdirSync(r.state).filter((f) => f.startsWith("turn-id-key")), ["turn-id-key"]);
+  },
+  "a good key that cannot be read stays": async (r) => {
+    await r.user("s", "question 1"); await r.idle();
+    const file = join(r.state, "turn-id-key"), key = readFileSync(file, "utf8");
+    await r.user("s", "question 2", { env: r.before("cat", 'case "$*" in *turn-id-key) exit 1 ;; esac') }); await r.idle();
+    r.same("the same key", readFileSync(file, "utf8"), key);
+    r.same("the turn is sent", r.texts("s"), ["question 1", "question 2"]);
+    r.check("logged", r.log().includes("the key for turn ids cannot be used"), r.log());
+  },
+  "the key keeps its mode, and old copies of it are removed": async (r) => {
+    await r.user("s", "question 1"); await r.idle();
+    const file = join(r.state, "turn-id-key"), key = readFileSync(file, "utf8");
+    const old = `${file}.123.456`, young = `${file}.123.457`, lock = `${file}.repair`, own = `${file}.bak`;
+    for (const f of [old, young, lock, own]) writeFileSync(f, key, { mode: 0o600 });
+    const past = Date.now() / 1000 - 600;
+    for (const f of [old, lock, own]) utimesSync(f, past, past);
+    for (const mode of [0o644, 0o000]) {
+      chmodSync(file, mode);
+      await r.user("s", `question ${mode}`); await r.idle();
+      r.same(`the mode after ${mode.toString(8)}`, statSync(file).mode & 0o777, 0o600);
+      r.same("the same key", readFileSync(file, "utf8"), key);
+    }
+    r.same("the old files of a stopped hook are gone, a young one and one of the user stay", [old, lock, young, own].map((f) => existsSync(f)), [false, false, true, true]);
+  },
+  "without a usable key a turn is sent with a random hash, and keeps it": async (r) => {
+    r.limits({});
+    const file = join(r.state, "turn-id-key");
+    const bad: [string, () => void][] = [
+      ["a folder", () => mkdirSync(file)],
+      ["a folder with a file", () => { mkdirSync(file); writeFileSync(join(file, "x"), ""); }],
+    ];
+    mkdirSync(r.state, { recursive: true });
+    const hashes: string[] = [];
+    for (const [i, [name, make]] of bad.entries()) {
+      rmSync(file, { recursive: true, force: true }); make();
+      const session = `s${i}`;
+      r.answer = () => "store-then-stall";
+      await r.user(session, "pin 4711"); await r.idle();
+      r.answer = () => "ok";
+      await r.turn(session, 2);
+      const ids = r.requests.filter((q) => q.body.session_id === session && q.body.content === "pin 4711").map((q) => q.body.turn_id!);
+      r.check(`${name}: sent two times with one id`, ids.length === 2 && ids[0] === ids[1] && /:k[0-9a-f]{16}$/.test(ids[0]), ids);
+      r.same(`${name}: stored once`, r.texts(session), ["pin 4711", ...pair(2)]);
+      hashes.push(ids[0]?.split(":").at(-1)!);
+      r.same(`${name}: it stays as it was`, [statSync(file).isDirectory(), readdirSync(file).length], [true, i]);
+      r.same(`${name}: nothing beside it`, readdirSync(r.state).filter((f) => f.startsWith("turn-id-key")), ["turn-id-key"]);
+      const sha = createHash("sha256").update("0".repeat(64) + "\npin 4711").digest("hex").slice(0, 16);
+      r.check(`${name}: not used as a key`, hashes[i] !== `k${sha}`, hashes[i]);
+    }
+    // No random source, so no key can be made.
+    rmSync(file, { recursive: true, force: true });
+    await r.user("s9", "pin 4711", { env: r.before("od", "exit 1") }); await r.idle();
+    r.same("no key was made", existsSync(file), false);
+    r.same("sent without a random source", r.texts("s9"), ["pin 4711"]);
+    hashes.push(r.stored.alice.find((t) => t.session === "s9")?.id?.split(":").at(-1)!);
+    r.same("each value is another one", new Set(hashes).size, bad.length + 1);
+    r.check("logged", r.log().includes("the key for turn ids cannot be used"), r.log());
+  },
+  "the id is in the record before the first request": async (r) => {
+    r.answer = () => "store-then-stall";
+    await r.user("s", "question 1");
+    for (let i = 0; i < 400 && !r.requests.length; i++) await sleep(25);
+    r.same("the id that was sent", readFileSync(r.records()[0], "utf8").split("\t")[0], r.requests[0].body.turn_id);
+    await r.idle();
+  },
+  "a filter that fails for one turn does not send the turn before it again": async (r) => {
+    await r.down();
+    const { prompt_id } = await r.user("s", "question 1"); await r.idle();
+    await r.reply("s", prompt_id, "answer 1"); await r.idle();
+    r.up();
+    // The first turn has its id. jq stops for the ids of the others.
+    const env = r.before("jq", 'case "$*" in *"remove_secrets | norm"*) exit 5 ;; esac');
+    await r.user("s", "question 2", { env }); await r.idle();
+    r.same("one request", r.requests.map((q) => q.body.content), ["question 1"]);
+    r.same("the two others stay", r.records().length, 2);
+    await r.turn("s", 3);
+    r.same("all, in order", r.texts("s"), [...pair(1), "question 2", ...pair(3)]);
+  },
+  "a turn whose filter takes the whole run is dropped after some tries": async (r) => {
+    r.limits({ UNSENT_RUN_SECONDS: 10 });   // a busy machine needs some seconds before the filter
+    const env = r.before("jq", 'case "$*" in *content:remove_secrets*) sleep 11 ;; esac');
+    await r.user("s", "question 1", { env }); await r.idle();
+    r.same("not sent", r.requests.length, 0);
+    r.same("the record stays", r.records().length, 1);
+    r.check("it counts as a try", readFileSync(r.records()[0], "utf8").split("\t")[5] === "1", readFileSync(r.records()[0], "utf8"));
+    r.edit(r.records()[0], 5, "9");
+    const own = r.records()[0];
+    await r.user("s", "question 2", { env }); await r.idle();
+    r.check("dropped", !existsSync(own) && r.log().includes("dropped after 10 tries"), r.log());
+    r.check("logged", r.log().includes("the secret filter took"), r.log());
+  },
+  "a filter that fails sends nothing, and the turns go out when it works again": async (r) => {
+    r.limits({});
+    const module = r.filter(), good = readFileSync(module);
+    await r.down();
+    await r.turn("s", 1);
+    r.up();
+    writeFileSync(module, "def broken: {;\n");
+    const { prompt_id } = await r.user("s", "question 2"); await r.idle();
+    r.same("no request", r.requests.filter((q) => q.body.content).length, 0);
+    r.same("the records stay", r.records().length, 3);
+    r.check("logged", r.log().includes(": unfiltered"), r.log());
+    writeFileSync(module, good);
+    for (const f of r.records()) utimesSync(f, Date.now() / 1000 - 120, Date.now() / 1000 - 120);
+    await r.reply("s", prompt_id, "answer 2"); await r.idle();
+    r.same("all sent later, in order", r.texts("s"), pair(1, 2));
+  },
+  "a filter that fails only for the request body keeps the record": async (r) => {
+    // jq stops for the request body, and works for the id.
+    const env = r.before("jq", 'case "$*" in *content:remove_secrets*) exit 5 ;; esac');
+    const { prompt_id } = await r.user("s", "question 1", { env }); await r.idle();
+    r.same("no request", r.requests.length, 0);
+    r.same("the record stays", r.records().length, 1);
+    r.check("it counts as a try", readFileSync(r.records()[0], "utf8").split("\t")[5] === "1", readFileSync(r.records()[0], "utf8"));
+    r.check("logged", r.log().includes("capture user: unfiltered"), r.log());
+    await r.user("t", "question 2", { env, noId: true }); await r.idle();
+    r.check("a turn without a record is not sent", r.requests.length === 0 && r.log().includes("not sent, the secret filter failed"), r.log());
+    for (const f of r.records()) utimesSync(f, Date.now() / 1000 - 120, Date.now() / 1000 - 120);
+    await r.reply("s", prompt_id, "answer 1"); await r.idle();
+    r.same("sent later, in order", r.texts("s"), pair(1));
   },
   "records older than a week are removed at session start": async (r) => {
     await r.down(); await r.turn("s", 1); await r.turn("s", 2);

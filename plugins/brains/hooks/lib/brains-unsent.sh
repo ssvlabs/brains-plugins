@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # brains plugin — turns the server has not confirmed yet. Sourced by
 # brains-turn.sh after lib/brains-credential.sh; uses its log(), capture_log(),
-# ingest_once(), ingest_payload() and ingest_renew().
+# ingest_once(), ingest_payload(), ingest_renew() and HOOK_DIR.
 #
 # Each turn is recorded here BEFORE its request goes out, and the record is
 # removed when the server confirms it. The next hook sends what is left, oldest
@@ -17,6 +17,8 @@
 #                                    one turn: id, role, hash, time, sign-in, tries,
 #                                    in how many runs only others were stored, length,
 #                                    and how often the server refused it
+#   turn-id-key                      beside the folder: the random key of the hashes in the
+#                                    ids that are sent; it never leaves the computer
 #
 # FOUR INVARIANTS:
 #
@@ -94,6 +96,73 @@ _unsent_sha() {  # stdin
 # the end from the end: `\s+$` takes minutes on a long run of spaces.
 _UNSENT_NORM='def norm: if test("\\S") then capture("^\\s*(?<t>[\\s\\S]*\\S)").t else "" end;'
 
+# 0: prints the key. 1: the file cannot be used now, and is left alone. 2: it is missing or not a key.
+_unsent_read_key() {  # key file
+  local key
+  [ -e "$1" ] && [ ! -L "$1" ] || return 2
+  [ -f "$1" ] && [ -O "$1" ] || return 1
+  chmod 600 "$1" 2>/dev/null
+  # A read error is no reason to replace a good key.
+  { key=$(cat "$1"); } 2>/dev/null || return 1
+  case "$key" in *[!0-9a-f]*) return 2 ;; esac
+  [ "${#key}" -eq 64 ] || return 2
+  printf '%s' "$key"
+}
+
+# The random key of this computer for the hashes in turn ids. It is never sent. A file that is
+# not a key is replaced, and any other file stays. The link gives a new key its name only when
+# it is whole and no other hook made one.
+_unsent_key() {  # data folder
+  local f tmp key try
+  f="$1/turn-id-key"
+  # Left by a hook that was stopped.
+  for tmp in "$f".[0-9]*.[0-9]* "$f.repair"; do
+    [ ! -f "$tmp" ] || ! _unsent_old "$tmp" || rm -f "$tmp" 2>/dev/null
+  done
+  for try in 1 2 3 4 5 6 7 8 9 10; do
+    if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+      tmp="$f.$$.$RANDOM"
+      key=$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
+      [ "${#key}" -ne 64 ] || ( umask 077; set -C; printf '%s\n' "$key" >"$tmp" && ln "$tmp" "$f" ) 2>/dev/null
+      rm -f "$tmp" 2>/dev/null
+    fi
+    key=$(_unsent_read_key "$f") && { printf '%s' "$key"; return 0; }
+    # One hook repairs, and reads again first: another one can have done it. The others wait.
+    if [ "$?" -eq 2 ] && ( umask 077; set -C; : >"$f.repair" ) 2>/dev/null; then
+      _unsent_read_key "$f" >/dev/null
+      [ "$?" -ne 2 ] || rm -f "$f" 2>/dev/null
+      rm -f "$f.repair" 2>/dev/null
+    else
+      sleep 0.25
+    fi
+  done
+  return 1
+}
+
+# The hash for a turn id, of a filtered text without white space around it. The filter does
+# not know every secret, and without the key the reader of an id could try short texts
+# against it. When the key cannot be used, the id gets a value that does not come from the
+# text, and the caller keeps it for the next tries. Only a turn that is recorded two times
+# can then be stored two times, as when the key was replaced between the two.
+_unsent_id_hash() {  # data folder; the text on stdin
+  local key sha
+  if key=$(_unsent_key "$1"); then
+    sha=$({ printf '%s\n' "$key"; cat; } | _unsent_sha)
+  else
+    log "capture: the key for turn ids cannot be used, this id has a random value" >&2
+    cat >/dev/null
+    sha=$(printf '%s' "$(date) $$ $RANDOM $RANDOM $RANDOM" | _unsent_sha)
+  fi
+  [ -n "$sha" ] && printf 'k%s' "$sha"
+}
+
+# The id that is sent: the record's id with a hash of the filtered text.
+_unsent_sent_id() {  # the record's id, text
+  local text sha
+  text=$(printf '%s' "$2" | jq -L "$HOOK_DIR/lib" -Rsj "include \"brains-secrets\"; $_UNSENT_NORM remove_secrets | norm" 2>/dev/null) &&
+    [ -n "$text" ] && sha=$(printf '%s' "$text" | _unsent_id_hash "$(brains_state_dir)") && printf '%s:%s' "${1%:*}" "$sha"
+}
+
 # Record one turn. Echoes the record's path, or nothing when the turn cannot be
 # found again later (a client that names no prompt id); it is then sent once.
 unsent_add() {  # session, prompt id, transcript, role, content
@@ -117,7 +186,7 @@ unsent_add() {  # session, prompt id, transcript, role, content
   ( umask 077
     mkdir -p "$dir" && _unsent_private "$dir" &&
       printf '%s\n' "$3" >"$dir/.transcript.$$" && mv -f "$dir/.transcript.$$" "$dir/transcript-$path" &&
-      _unsent_write "$dir/$name" "$2:$4:$sha" "$4" "$sha" "$ts" "$fp" 0 0 "$len" 0 ) 2>/dev/null || return 1
+      _unsent_write "$dir/$name" "$2:$4:" "$4" "$sha" "$ts" "$fp" 0 0 "$len" 0 ) 2>/dev/null || return 1
   printf '%s/%s' "$dir" "$name"
 }
 
@@ -362,7 +431,7 @@ _unsent_next() {  # session directory, last name, names out of order, "fewest" o
 # Returns 1 when the run has to stop: out of time, or the server is not taking
 # turns now.
 _unsent_session() {  # session directory, own record, own text
-  local dir own content last ahead prev f id role sha ts fp tries passed len refused payload failed failures stored
+  local dir own content last ahead prev f id role sha ts fp tries passed len refused sent began payload failed failures stored
   dir="$1"; own="$2"; content="$3"; last=""; ahead="/"; failed=""; failures=0; stored=0
   while _unsent_next "$dir" "$last" "$ahead" "${failed:+fewest}"; do
     [ "$SECONDS" -lt "$_unsent_stop_at" ] || return 1
@@ -413,10 +482,44 @@ _unsent_session() {  # session directory, own record, own text
       continue
     fi
 
-    payload=$(printf '%s' "$_unsent_text" | ingest_payload "${dir##*/}" "$role" "$id" "$ts")
+    # Decided once and written down before the first request: another version of the
+    # filter could give another id, and a turn that is stored would be stored again.
+    # A record without a hash in its id has sent nothing yet. One of an earlier version has a
+    # hash without the key ("k") there and gets a new id too: a turn that is stored two times
+    # is a smaller harm than a hash that lets its reader try passwords.
+    began="$SECONDS"
+    sent="$id"
+    case "${id##*:}" in
+      k*) ;;
+      *)
+        sent=$(_unsent_sent_id "$id" "$_unsent_text")
+        if [ -n "$sent" ]; then
+          id="$sent"
+          _unsent_write "$f" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed" "$len" "$refused" || sent=""
+        fi ;;
+    esac
+    payload=""
+    [ -z "$sent" ] || payload=$(printf '%s' "$_unsent_text" | ingest_payload "${dir##*/}" "$role" "$sent" "$ts") || payload=""
+    # A turn whose filter needs most of a run must not hold back its session for days.
+    if [ "$SECONDS" -ge "$_unsent_stop_at" ] && [ $(((SECONDS - began) * 2)) -ge "$UNSENT_RUN_SECONDS" ]; then
+      tries=$((tries + 1))
+      log "capture $role: not sent, the secret filter took $((SECONDS - began)) seconds"
+      if [ "$tries" -ge "$UNSENT_DROP_TRIES" ]; then
+        log "capture $role: dropped after $tries tries"
+        rm -f "$f" 2>/dev/null
+      else
+        _unsent_write "$f" "$id" "$role" "$sha" "$ts" "$fp" "$tries" "$passed" "$len" "$refused"
+      fi
+      return 1
+    fi
     # Again, because a question to the server can have come first.
     [ "$SECONDS" -lt "$_unsent_stop_at" ] && _unsent_signed_in || return 1
-    ingest_once "$payload"
+    if [ -n "$payload" ]; then
+      ingest_once "$payload"
+    else
+      # The secret filter failed. A later hook tries again.
+      _outcome="unfiltered"; BRAINS_HTTP_CODE=""
+    fi
     if [ "$_outcome" = "expired" ]; then
       if ingest_renew; then last="$prev"; ahead="${ahead%"${f##*/}/"}"; continue; fi
       capture_log "$role" expired
@@ -450,7 +553,7 @@ _unsent_session() {  # session directory, own record, own text
         stored=1
         [ -z "$failed" ] || _unsent_passed "$failed"
         failed="" ;;
-      unreachable|error|unconfirmed)
+      unreachable|error|unconfirmed|unfiltered)
         capture_log "$role" "$_outcome"
         case "${BRAINS_HTTP_CODE:-}" in 408|425|429) return 1 ;; esac
         tries=$((tries + 1))
@@ -534,7 +637,7 @@ unsent_send() {  # own record, own text
       # A turn the server cannot store holds back its own session only.
       case "$_outcome:${BRAINS_HTTP_CODE:-}" in
         *:408|*:425|*:429) return 0 ;;
-        error:*|unconfirmed:*|ok:*) ;;
+        error:*|unconfirmed:*|unfiltered:*|ok:*) ;;
         *) return 0 ;;
       esac
     fi
