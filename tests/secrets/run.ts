@@ -28,13 +28,18 @@ const REMOVED: [string, string][] = [
   [`AccountName=x;AccountKey=${FAKE}+/==;Version=1`, "AccountName=x;AccountKey=[secret removed: password];Version=1"],
   [`password: Example${FAKE}qWkZpTbXm`, "password: [secret removed: password]"],
   [`MYSQL_PWD=${FAKE} SECRET_KEY_BASE=${FAKE}`, "MYSQL_PWD=[secret removed: password] SECRET_KEY_BASE=[secret removed: password]"],
+  [`Password: \r\n${FAKE}\r\nnext`, "Password: \r\n[secret removed: password]\r\nnext"],
+  [`**Password:**\n\n\`${FAKE}\`\nDB_PASSWORD=\n${FAKE}`, "**Password:**\n\n`[secret removed: password]`\nDB_PASSWORD=\n[secret removed: password]"],
+  [`api_key:\n\`\`\`\n${LONG}\n\`\`\``, "api_key:\n```\n[secret removed: api key]\n```"],
+  ["password: YourPassword2024", "password: [secret removed: password]"],
   [`const apiKey = "${LONG}";`, 'const apiKey = "[secret removed: api key]";'],
 ];
 const KEPT = [
   "", "\n", "Hello 🙂 — 密码", "commit 921ac8fe4c0b2d7e6a5f4c3b2a1908f7e6d5c4b3",
   "id 550e8400-e29b-41d4-a716-446655440000", "data:image/png;base64," + "iVBORw0KGgo/+x1".repeat(200),
   "ssh-ed25519 " + "AAAAC3NzaC1lZDI1NTE5" + "Ab1".repeat(14), "0x52908400098527886E0F7030069857D2E4169EE7",
-  "password: ChangeMe123", "api_key: ExampleKey123456789",
+  "password: ChangeMe123", "api_key: ExampleKey123456789", "password: YourPassword123 password:\nChangeMe123",
+  "Password:\nat least 12 characters", "Token:\nThe token is valid for 24 hours.", "DB_PASSWORD=\nDB_HOST=db1.example.com", "password:\n- min 8 characters",
   "DB_PASSWORD=$DB_PASSWORD TOKEN=$(cat token)", "PWD=/home/x1 DB_PASSWORD=${VAR} password = getPassword1()", "const password = req.body.password;",
   'password: "Must be at least 8 characters"', "[secret removed: github token]",
 ];
@@ -71,6 +76,11 @@ for (let i = 0; i < 3 && best >= 5_000; i++) {
   best = same ? Math.min(best, performance.now() - t1) : Infinity;
 }
 check("filters ten thousand env lines in less than five seconds", best < 5_000, best);
+
+// A long text is divided in parts, and no part may end between a label and the value on the next line.
+const pairs = `Password: \n${FAKE}\n**Token:**\n\n${LONG}\n`.repeat(300);
+check("replaces the value on the next line everywhere in a long text",
+  filter([pairs])[0] === "Password: \n[secret removed: password]\n**Token:**\n\n[secret removed: api key]\n".repeat(300));
 
 // jq is slow on many matches in one long string, so a long JSON line is divided between its objects.
 const objects = Array.from({ length: 3_000 }, (_, i) => (i % 2 ? { user: "a", password: "abc&Def9ghij" } : { password: `${FAKE}&x`, user: "a" }));
