@@ -32,6 +32,7 @@ const REMOVED: [string, string][] = [
   [`**Password:**\n\n\`${FAKE}\`\nDB_PASSWORD=\n${FAKE}`, "**Password:**\n\n`[secret removed: password]`\nDB_PASSWORD=\n[secret removed: password]"],
   [`api_key:\n\`\`\`\n${LONG}\n\`\`\``, "api_key:\n```\n[secret removed: api key]\n```"],
   [`The password is: ${FAKE}\nthe password is Kq7z${FAKE}\nThe access token is:\n${LONG}`, "The password is: [secret removed: password]\nthe password is [secret removed: password]\nThe access token is:\n[secret removed: api key]"],
+  [`the password is **bTxKrWm${FAKE}\nAPI_KEY (read only) = ${LONG}`, "the password is **[secret removed: password]\nAPI_KEY (read only) = [secret removed: api key]"],
   [`Password (staging): ${FAKE}\nJWT_SECRET: ${"a3f1".repeat(16)}\nPasswort: ${FAKE}`, "Password (staging): [secret removed: password]\nJWT_SECRET: [secret removed: password]\nPasswort: [secret removed: password]"],
   [`| Password | ${FAKE} |\n\n| user | password |\r\n|---|---|\r\n| al | ${FAKE} |\r\n| bob | a\\|${FAKE} |`, "| Password | [secret removed: password] |\n\n| user | password |\r\n|---|---|\r\n| al | [secret removed: password] |\r\n| bob | [secret removed: password] |"],
   ["password: YourPassword2024", "password: [secret removed: password]"],
