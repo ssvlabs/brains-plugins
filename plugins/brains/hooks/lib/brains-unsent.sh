@@ -96,28 +96,54 @@ _unsent_sha() {  # stdin
 # the end from the end: `\s+$` takes minutes on a long run of spaces.
 _UNSENT_NORM='def norm: if test("\\S") then capture("^\\s*(?<t>[\\s\\S]*\\S)").t else "" end;'
 
-# The random key of this computer for the hashes in turn ids. It is made one time and never
-# sent. The link gives the file its name only when it is whole and no other hook made one.
+# 0: prints the key. 1: the file cannot be used now, and is left alone. 2: it is missing or not a key.
+_unsent_read_key() {  # key file
+  local key
+  [ -e "$1" ] && [ ! -L "$1" ] || return 2
+  [ -f "$1" ] && [ -O "$1" ] || return 1
+  chmod 600 "$1" 2>/dev/null
+  # A read error is no reason to replace a good key.
+  { key=$(cat "$1"); } 2>/dev/null || return 1
+  case "$key" in *[!0-9a-f]*) return 2 ;; esac
+  [ "${#key}" -eq 64 ] || return 2
+  printf '%s' "$key"
+}
+
+# The random key of this computer for the hashes in turn ids. It is never sent. A file that is
+# not a key is replaced, and any other file stays. The link gives a new key its name only when
+# it is whole and no other hook made one.
 _unsent_key() {  # data folder
-  local f tmp key
+  local f tmp key try
   f="$1/turn-id-key"
-  if [ ! -e "$f" ] && [ ! -L "$f" ]; then
-    tmp="$f.$$.$RANDOM"
-    key=$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
-    [ "${#key}" -ne 64 ] || ( umask 077; set -C; printf '%s\n' "$key" >"$tmp" && ln "$tmp" "$f" ) 2>/dev/null
-    rm -f "$tmp" 2>/dev/null
-  fi
-  key=""
-  [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && read -r key 2>/dev/null <"$f"
-  case "$key" in *[!0-9a-f]*) return 1 ;; esac
-  [ "${#key}" -eq 64 ] && printf '%s' "$key"
+  # Left by a hook that was stopped.
+  for tmp in "$f".[0-9]*.[0-9]* "$f.repair"; do
+    [ ! -f "$tmp" ] || ! _unsent_old "$tmp" || rm -f "$tmp" 2>/dev/null
+  done
+  for try in 1 2 3 4 5 6 7 8 9 10; do
+    if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+      tmp="$f.$$.$RANDOM"
+      key=$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
+      [ "${#key}" -ne 64 ] || ( umask 077; set -C; printf '%s\n' "$key" >"$tmp" && ln "$tmp" "$f" ) 2>/dev/null
+      rm -f "$tmp" 2>/dev/null
+    fi
+    key=$(_unsent_read_key "$f") && { printf '%s' "$key"; return 0; }
+    # One hook repairs, and reads again first: another one can have done it. The others wait.
+    if [ "$?" -eq 2 ] && ( umask 077; set -C; : >"$f.repair" ) 2>/dev/null; then
+      _unsent_read_key "$f" >/dev/null
+      [ "$?" -ne 2 ] || rm -f "$f" 2>/dev/null
+      rm -f "$f.repair" 2>/dev/null
+    else
+      sleep 0.25
+    fi
+  done
+  return 1
 }
 
 # The hash for a turn id, of a filtered text without white space around it. The filter does
 # not know every secret, and without the key the reader of an id could try short texts
 # against it. When the key cannot be used, the id gets a value that does not come from the
 # text, and the caller keeps it for the next tries. Only a turn that is recorded two times
-# can then be stored two times.
+# can then be stored two times, as when the key was replaced between the two.
 _unsent_id_hash() {  # data folder; the text on stdin
   local key sha
   if key=$(_unsent_key "$1"); then
