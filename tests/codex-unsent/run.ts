@@ -259,7 +259,9 @@ test("the server gets no hash of a secret, and the same id each time", async (r)
   eq(file().split("\t")[3], hash(text), "the hash that finds the turn stays in the record");
   eq([file().includes(token), file().includes("t1:user:")], [false, true]);
   const id = file().split("\t")[8];
-  eq(id, `t1:user:${hash("my token is [secret removed: github token]")}`);
+  const keyFile = join(r.dir, "state", "turn-id-key"), key = readFileSync(keyFile, "utf8");
+  eq([/^[0-9a-f]{64}\n$/.test(key), statSync(keyFile).mode & 0o777], [true, 0o600]);
+  eq(id, `t1:user:k${hash(`${key}my token is [secret removed: github token]`)}`);
   // A new version of the filter must not change the id: the server may have stored the turn.
   const lib = join(r.dir, "plugin"); cpSync(PLUGIN, lib, { recursive: true });
   writeFileSync(join(lib, "hooks/lib/brains-secrets.jq"), 'def remove_secrets: "other";\n');
@@ -268,6 +270,22 @@ test("the server gets no hash of a secret, and the same id each time", async (r)
   await r.later();
   eq(r.brains.calls.map((c) => [c.args.turn_id, c.args.turn_id.includes(hash(text))]), [[id, false]]);
   eq([r.brains.stored.length, r.kept()], [1, []]);
+});
+test("without a usable key the id does not come from the text, and stays the same", async (r) => {
+  mkdirSync(join(r.dir, "state", "turn-id-key"));
+  r.refuse = () => true;
+  await r.turn("s1", "t1", "user", "one"); await r.later();
+  const id = () => readFileSync(join(r.dir, "state", "unsent-codex", r.kept()[0]), "utf8").split("\t")[8];
+  const first = id(); eq(/^t1:user:k[0-9a-f]{16}$/.test(first), true, first);
+  r.refuse = () => false; await r.later();
+  eq([r.brains.calls.map((c) => c.args.turn_id), r.kept()], [[first], []]);
+});
+test("a record with a hash without the key gets a new id", async (r) => {
+  r.status = 503; await r.turn("s1", "t1", "user", "one"); await r.later(); r.status = 200;
+  const file = join(r.dir, "state", "unsent-codex", r.kept()[0]), fields = readFileSync(file, "utf8").split("\t");
+  fields[8] = `t1:user:${fields[3]}`; writeFileSync(file, fields.join("\t"));
+  await r.later();
+  eq(r.brains.calls.map((c) => /^t1:user:k[0-9a-f]{16}$/.test(c.args.turn_id)), [true]);
 });
 test("nothing is sent when the secret filter fails, and the turn stays", async (r) => {
   const lib = join(r.dir, "plugin"); cpSync(PLUGIN, lib, { recursive: true });

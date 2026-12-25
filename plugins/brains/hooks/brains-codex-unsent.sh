@@ -23,7 +23,7 @@
 #   C1. No chat text and no token is written here, and no Codex sign-in is read.
 #       Directories are 700 and files are 600. The hash of the full text stays in the
 #       record: it finds the text again, and its reader could try passwords. The server
-#       gets a hash of the text without its secrets.
+#       gets a hash of the text without its secrets, made with a key that stays here.
 #   C2. A turn is recorded only while both capture hooks are trusted and on, and the
 #       sender asks Codex for that again. When they are off, the records are deleted.
 #   C3. A turn goes only to the account that made it. The server stores it only when the
@@ -268,12 +268,12 @@ write_record() {  # path, fields
 }
 
 # The id that the server gets. It keeps the id with the turn, so the hash is of the text
-# without its secrets. The text itself is sent as it is: the server filters it in the same
+# without its secrets, with the random key of this computer. The text itself is sent as it is: the server filters it in the same
 # way as the one from the first request, so it finds that one.
 sent_id() {  # turn id, role; the text as a JSON string on stdin
   local text sha
   text=$(jq -L "$HOOK_DIR/lib" -j "include \"brains-secrets\"; $_UNSENT_NORM remove_secrets | norm" 2>/dev/null) &&
-    [ -n "$text" ] && sha=$(printf '%s' "$text" | _unsent_sha) && [ -n "$sha" ] && printf '%s:%s:%s' "$1" "$2" "$sha"
+    [ -n "$text" ] && sha=$(printf '%s' "$text" | _unsent_id_hash "$STATE") && printf '%s:%s:%s' "$1" "$2" "$sha"
 }
 
 # The time decides, and not a clock slot: two hooks on both sides of a slot's end would
@@ -506,13 +506,14 @@ try_turn() {  # record; uses THREAD
   own_brains "$cwd" "$file"
   case "$?" in 1) return 2 ;; 2) return 5 ;; esac
   read_text "$turn" "$role" "$sha" "$len" "$file" || return 6
-  if [ "$id" = "-" ]; then
+  case "${id##*:}" in k*) ;; *)
     # Written down before the first send: a later version of the filter could give another
-    # id, and a turn that is stored would be stored again.
+    # id, and a turn that is stored would be stored again. A hash without the key ("k") is of
+    # an earlier version and is not sent.
     id=$(printf '%s' "$TEXT" | sent_id "$turn" "$role") || return 6
     [ -f "$1" ] || return 4   # deleted since: capture was turned off
-    write_record "$1" "$turn" "$session" "$role" "$sha" "$len" "$at" "$since" "$store" "$id" "$cwd" "$file" || return 5
-  fi
+    write_record "$1" "$turn" "$session" "$role" "$sha" "$len" "$at" "$since" "$store" "$id" "$cwd" "$file" || return 5 ;;
+  esac
   now=$(date +%s)   # the server finds the first copy by the time of the turn
   call mcpServer/tool/call < <(printf '%s' "$TEXT" | jq -c --arg t "$THREAD" --arg s "$session" --arg r "$role" --arg id "$id" \
     --argjson age "$((now - at))" --argjson client "$((now - since + MARGIN_SECONDS))" \
