@@ -13,7 +13,7 @@
 import "../no-banners.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -1195,14 +1195,82 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     const ids = r.stored.alice.map((t) => t.id);
     r.check("one id", ids.length === 6 && new Set(ids).size === 1, ids);
   },
+  "a key file that is not valid is replaced by a new key": async (r) => {
+    const file = join(r.state, "turn-id-key"), target = join(r.dir, "other"), zeros = "0".repeat(64) + "\n";
+    const prompt_id = "55555555-0000-4000-8000-000000000000";
+    const id = async (session: string) => {
+      await r.hook({ session_id: session, transcript_path: r.transcript(session), prompt_id, prompt: "question 1" }); await r.idle();
+      return r.stored.alice.find((t) => t.session === session)!.id!;
+    };
+    const bad: [string, () => void][] = [
+      ["empty", () => writeFileSync(file, "")],
+      ["not whole", () => writeFileSync(file, "0123")],
+      ["other text", () => writeFileSync(file, "z".repeat(64) + "\n")],
+      ["a link", () => { writeFileSync(target, zeros); symlinkSync(target, file); }],
+      ["a link to nothing", () => symlinkSync(join(r.dir, "nothing"), file)],
+    ];
+    const keys = new Set<string>();
+    for (const [i, [name, make]] of bad.entries()) {
+      rmSync(file, { force: true }); make();
+      const first = await id(`a${i}`), key = readFileSync(file, "utf8");
+      r.check(`${name}: a new key`, /^[0-9a-f]{64}\n$/.test(key) && key !== zeros && lstatSync(file).isFile(), key.length);
+      r.same(`${name}: the same turn has the same id`, await id(`b${i}`), first);
+      keys.add(key);
+    }
+    r.same("each key is another one", keys.size, bad.length);
+    r.same("the target of the link stays", readFileSync(target, "utf8"), zeros);
+    r.same("no copy is left", readdirSync(r.state).filter((f) => f.startsWith("turn-id-key")), ["turn-id-key"]);
+  },
+  "a hook does not replace the key that another one just repaired": async (r) => {
+    const file = join(r.state, "turn-id-key"), key = "ab".repeat(32) + "\n", count = join(r.dir, "reads");
+    writeFileSync(file, "0123");
+    // The other hook puts its key there after the first read of the damaged file.
+    const env = r.before("cat", `case "$*" in *turn-id-key) echo x >>${count}; [ "$(wc -l <${count})" -ne 2 ] || printf '${key.trim()}\\n' >${file} ;; esac`);
+    await r.user("s", "question 1", { env }); await r.idle();
+    r.same("the key of the other hook stays", readFileSync(file, "utf8"), key);
+    const sha = createHash("sha256").update(key + "question 1").digest("hex").slice(0, 16);
+    r.check("and is used", r.stored.alice[0].id!.endsWith(`:k${sha}`), r.stored.alice);
+  },
+  "hooks that repair the key together use one key": async (r) => {
+    writeFileSync(join(r.state, "turn-id-key"), "0123");
+    const prompt_id = "55555555-0000-4000-8000-000000000000", sessions = ["s0", "s1", "s2", "s3", "s4", "s5"];
+    // All have read the damaged file before the first one repairs it.
+    const env = r.before("cat", 'case "$*" in *turn-id-key) sleep 0.$((RANDOM % 5)) ;; esac');
+    await Promise.all(sessions.map((session_id) => r.hook({ session_id, transcript_path: r.transcript(session_id), prompt_id, prompt: "question 1" }, env)));
+    await r.idle();
+    const ids = r.stored.alice.map((t) => t.id);
+    r.check("one id", ids.length === 6 && new Set(ids).size === 1, ids);
+    r.same("nothing else is left", readdirSync(r.state).filter((f) => f.startsWith("turn-id-key")), ["turn-id-key"]);
+  },
+  "a good key that cannot be read stays": async (r) => {
+    await r.user("s", "question 1"); await r.idle();
+    const file = join(r.state, "turn-id-key"), key = readFileSync(file, "utf8");
+    await r.user("s", "question 2", { env: r.before("cat", 'case "$*" in *turn-id-key) exit 1 ;; esac') }); await r.idle();
+    r.same("the same key", readFileSync(file, "utf8"), key);
+    r.same("the turn is sent", r.texts("s"), ["question 1", "question 2"]);
+    r.check("logged", r.log().includes("the key for turn ids cannot be used"), r.log());
+  },
+  "the key keeps its mode, and old copies of it are removed": async (r) => {
+    await r.user("s", "question 1"); await r.idle();
+    const file = join(r.state, "turn-id-key"), key = readFileSync(file, "utf8");
+    const old = `${file}.123.456`, young = `${file}.123.457`, lock = `${file}.repair`, own = `${file}.bak`;
+    for (const f of [old, young, lock, own]) writeFileSync(f, key, { mode: 0o600 });
+    const past = Date.now() / 1000 - 600;
+    for (const f of [old, lock, own]) utimesSync(f, past, past);
+    for (const mode of [0o644, 0o000]) {
+      chmodSync(file, mode);
+      await r.user("s", `question ${mode}`); await r.idle();
+      r.same(`the mode after ${mode.toString(8)}`, statSync(file).mode & 0o777, 0o600);
+      r.same("the same key", readFileSync(file, "utf8"), key);
+    }
+    r.same("the old files of a stopped hook are gone, a young one and one of the user stay", [old, lock, young, own].map((f) => existsSync(f)), [false, false, true, true]);
+  },
   "without a usable key a turn is sent with a random hash, and keeps it": async (r) => {
     r.limits({});
-    const file = join(r.state, "turn-id-key"), target = join(r.dir, "other");
+    const file = join(r.state, "turn-id-key");
     const bad: [string, () => void][] = [
       ["a folder", () => mkdirSync(file)],
-      ["a link", () => { writeFileSync(target, "0".repeat(64) + "\n"); symlinkSync(target, file); }],
-      ["not whole", () => writeFileSync(file, "0123")],
-      ["empty", () => writeFileSync(file, "")],
+      ["a folder with a file", () => { mkdirSync(file); writeFileSync(join(file, "x"), ""); }],
     ];
     mkdirSync(r.state, { recursive: true });
     const hashes: string[] = [];
@@ -1217,6 +1285,8 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
       r.check(`${name}: sent two times with one id`, ids.length === 2 && ids[0] === ids[1] && /:k[0-9a-f]{16}$/.test(ids[0]), ids);
       r.same(`${name}: stored once`, r.texts(session), ["pin 4711", ...pair(2)]);
       hashes.push(ids[0]?.split(":").at(-1)!);
+      r.same(`${name}: it stays as it was`, [statSync(file).isDirectory(), readdirSync(file).length], [true, i]);
+      r.same(`${name}: nothing beside it`, readdirSync(r.state).filter((f) => f.startsWith("turn-id-key")), ["turn-id-key"]);
       const sha = createHash("sha256").update("0".repeat(64) + "\npin 4711").digest("hex").slice(0, 16);
       r.check(`${name}: not used as a key`, hashes[i] !== `k${sha}`, hashes[i]);
     }
