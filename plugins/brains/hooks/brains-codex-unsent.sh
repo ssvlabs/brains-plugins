@@ -285,16 +285,31 @@ send_allowed() {
   [ "$last" -gt "$now" ] || [ $((now - last)) -ge "$SLOT_SECONDS" ]   # later than now: the clock was set back
 }
 
+# Sets AT to the time in the name of a record. No subshell, because there can be hundreds of records.
+record_time() {  # record
+  [ -f "$1" ] || return 1
+  AT="${1##*/}"; AT="${AT#*-}"; AT="${AT%%-*}"
+  case "$AT" in *[!0-9]*) return 1 ;; esac
+  AT=$((AT / 1000))
+}
+
+# Its own step, because a hook that cannot send must drop old records too.
+drop_old_records() {
+  local now f
+  now=$(date +%s)
+  for f in "$DIR"/[0-9]-[0-9]*; do
+    record_time "$f" || continue
+    [ "$AT" -ge $((now - KEEP_DAYS * 86400)) ] || rm -f "$f"
+  done
+}
+
 # True when a record is old enough and the last send started long enough ago.
 send_due() {
-  local now f ms due
+  local now f due
   now=$(date +%s); due=1
   for f in "$DIR"/[0-9]-[0-9]*; do
-    [ -f "$f" ] || continue
-    ms="${f##*/}"; ms="${ms#*-}"; ms="${ms%%-*}"
-    case "$ms" in *[!0-9]*) continue ;; esac
-    if [ $((ms / 1000)) -lt $((now - KEEP_DAYS * 86400)) ]; then rm -f "$f"
-    elif [ $((ms / 1000)) -le $((now - MIN_AGE)) ]; then due=0; fi
+    record_time "$f" || continue
+    if [ "$AT" -le $((now - MIN_AGE)) ]; then due=0; break; fi
   done
   [ "$due" -eq 0 ] && send_allowed || return 1
   find "$DIR" -maxdepth 1 \( -name '.pipes.*' -o -name '.new.*' -o -name '.other.*' -o -name '.store.*' -o -name '.run.*' \) -mmin +10 -exec rm -rf {} + 2>/dev/null
@@ -561,9 +576,10 @@ if [ "${1:-}" = "start" ]; then
   case "$cwd" in /*) project_changes_brains "$cwd" ;; esac
   exit 0
 fi
-find_codex || exit 0
-record "$INPUT"
-if [ "$OTHER" = "0" ] && [ -n "$CODEX_BIN" ] && private_dir && send_due; then
+if find_codex; then record "$INPUT"; else CODEX_BIN=""; fi
+private_dir || exit 0
+drop_old_records
+if [ "$OTHER" = "0" ] && [ -n "$CODEX_BIN" ] && send_due; then
   # Its own process group: Codex stops the group of a hook when the hook ends.
   # On a busy Mac, bash 3.2 can print an error about that group. `exec`, because the
   # sender would inherit bash's saved copy of stderr from `{ } 2>`, and Codex would wait.

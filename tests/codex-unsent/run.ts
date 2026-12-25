@@ -465,6 +465,21 @@ test("a record of a week ago is dropped", async (r) => {
   await r.hook({ session_id: "x", turn_id: "x", transcript_path: null, hook_event_name: "Stop", last_assistant_message: "x" });
   eq(r.kept().length, 1);
 });
+for (const [why, change] of [
+  ["a user setting changes the brains server", (r) => r.config(`${ON}[mcp_servers.brains]\nurl = "x"\n`)],
+  ["Codex runs with a profile", (r) => { r.args = ["--profile", "work"]; }],
+  ["there is no codex program to send with", (r) => {
+    r.path = process.env.PATH!.split(":").filter((d) => !existsSync(join(d, "codex"))).join(":");
+    r.codex = join(r.dir, "codex"); cpSync(CODEX, r.codex);
+  }],
+] as [string, (r: Rig) => void][]) test(`a record of a week ago is dropped when ${why}`, async (r) => {
+  r.status = 503; await r.turn("s1", "t1", "user", "one");
+  const dir = join(r.dir, "state", "unsent-codex"), young = r.kept()[0], old = `0-${Date.now() - 8 * 86_400_000}-1`;
+  cpSync(join(dir, young), join(dir, old));
+  change(r);
+  await r.hook({ session_id: "x", turn_id: "x", transcript_path: null, hook_event_name: "Stop", last_assistant_message: "x" });
+  eq(r.kept(), [young]);
+});
 for (const method of ["initialize", "mcpServer/tool/call"])
   test(`a Codex that hangs in ${method} delays no turn and is stopped`, async (r) => {
     r.set({ hang: method });
