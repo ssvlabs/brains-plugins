@@ -267,11 +267,12 @@ const cases: Record<string, (r: Rig) => Promise<void>> = {
     r.check("the late turns keep their own time", r.stored.alice.every((t, i, a) => i === 0 || a[i - 1].ts! <= t.ts!), r.stored.alice.map((t) => t.ts));
   },
   "a turn from the same second as a permanent delete of its chat is stored only when it is newer": async (r) => {
-    r.deletedAt = "2026-12-25T14:05:34.234Z";
-    await r.user("s", "before", { env: r.at("2026-12-25T14:05:34.007Z") }); await r.idle();
-    await r.user("s", "after", { env: r.at("2026-12-25T14:05:34.586Z") }); await r.idle();
-    r.same("stored", r.stored.alice, [{ session: "s", role: "user", content: "after", id: r.requests[1].body.turn_id, ts: "2026-12-25T14:05:34.586Z" }]);
-    r.same("the time has three digits", r.requests[0].body.ts, "2026-12-25T14:05:34.007Z");
+    const second = new Date(Date.now() - 5_000).toISOString().slice(0, 20);   // recent, because old records are dropped
+    r.deletedAt = `${second}234Z`;
+    await r.user("s", "before", { env: r.at(`${second}007Z`) }); await r.idle();
+    await r.user("s", "after", { env: r.at(`${second}586Z`) }); await r.idle();
+    r.same("stored", r.stored.alice, [{ session: "s", role: "user", content: "after", id: r.requests[1].body.turn_id, ts: `${second}586Z` }]);
+    r.same("the time has three digits", r.requests[0].body.ts, `${second}007Z`);
     r.same("each was sent once, and no record is left", [r.requests.length, r.records().length], [2, 0]);
   },
   "a record of an earlier version, with a time in whole seconds, keeps its time and id": async (r) => {
