@@ -45,7 +45,7 @@ the flow looks live forever.
 - **Do not re-call `create_agent_flow` in this conversation.** Once you have this playbook in context, refer to the copy you already have — re-fetching it wastes tokens, resets your state in the user's eyes, and produces a worse experience. The flow is one playbook per session, not one per step. The one exception: if the user asks to pick a flow back up and you no longer have its procedure in front of you, reload it once — then continue from the last checkpoint rather than starting over. Never re-fetch one you can still see.
 - **One question per turn.** Never ask multiple questions in a single message.
 - **Propose, don't interrogate.** After Steps 1–4 you draft the full source from a template (see Skeletons below) and show it for review. Don't ask "what tool grants?" or "how should it dedupe?" — that's your job once you know the trigger and write target.
-- **The dedupe-key question is mandatory at Step 4.** If the agent appends to a shared collection (`board.updates`, page timeline, etc.) you MUST ask for or infer the dedupe key (`postId` = page slug for emails, `event_id` for calendar events, etc.) and the skeleton MUST include a "skip if already present" check. Do not draft source without it.
+- **The dedupe-key question is mandatory at Step 4.** If the agent appends to a shared collection (`board.updates`, page timeline, etc.) you MUST ask for or infer the dedupe key (`postId` = `brains.event.arrival?.ref ?? page.slug` for emails: a reply runs again on its thread page, so the slug alone skips every reply; `event_id` for calendar events). The skeleton MUST include a "skip if already present" check. Do not draft source without it.
 - **`http_fetch` is a high-risk grant; explicit user approval is mandatory at Step 5.5.** Granting `http_fetch` lets the agent send any data the script reads from the brain (emails, board rows, calendar, search results) to any host on the runtime allowlist. The Deno sandbox does NOT block exfiltration — the egress happens from the MCP server, not from the sandbox, so the host allowlist is the only gate. If `http_fetch` ends up in the proposed grants, you MUST run Step 5.5 verbatim and wait for an explicit "yes" before `save_agent_draft`. Do not soften the wording, do not batch it with other approvals, do not skip it because the hosts "look fine" to you.
 - **Never ask the user to paste a secret value into the conversation.** If the source references `{{secret_name}}`, run Step 5.7: names in chat, values in the vault. A missing value never blocks the flow — save + smoke test proceed and fail cleanly until the user stores it.
 - **Use the same MCP namespace that returned this playbook.** If you called this as `mcp__brains__create_automation_flow`, every downstream call (`save_agent_draft`, `get_board`, `search`, etc.) uses `mcp__brains__*`. If you called it under a different namespace, use that one throughout. **Don't mix namespaces.**
@@ -56,7 +56,7 @@ the flow looks live forever.
 This is the **complete** surface a sandboxed automation can call. Do NOT guess at it, do NOT probe by trial-and-error, and do NOT assume a capability is missing because you can't see it — it's all listed here. Inside the script, everything hangs off the injected `brains` global (Style A) or `ctx.brains` (Style B).
 
 **Reads (brain pages & boards):**
-- `brains.search({text, type?, limit?})`, `brains.query({text, type?, limit?})`, `brains.discover({text, limit?})` (semantic board/mini-site hits), `brains.discoverRows({text, limit?})` (semantic board-ROW hits), `brains.list_pages({type?, since?, until?, limit?})`, `brains.get_page(slug)` (returns `{...page, markdown, body}`), `brains.list_calendar_events({start, end, limit?})`. **`discover` and `discoverRows` both call the `query` tool — they need the `query` grant, not `search`.**
+- `brains.search({text, type?, limit?})`, `brains.query({text, type?, limit?})`, `brains.discover({text, limit?})` (semantic board/mini-site hits), `brains.discoverRows({text, limit?})` (semantic board-ROW hits), `brains.list_pages({type?, since?, until?, limit?})` (newest `updated_at` first, email too), `brains.get_page(slug)` (returns `{...page, markdown, body}`), `brains.list_calendar_events({start, end, limit?})`. **Grant the tool each semantic helper calls, not `search`: `query` → `query_pages`, `discover` → `query_boards` + `query_mini_sites`, `discoverRows` → `query_rows`. `brains.query` with `offset`, `explain` or `trace` calls `query`.**
 - Boards: `brains.boards.get(id, {dataset, offset, limit})` (rows are `[]` unless you pass `dataset`), `brains.boards.list()` (ONE size-bounded page, as a bare array — no `has_more`; resolve a board by name with `brains.call("list_boards", {name})`), `brains.boards.append(id, rows)`, `brains.boards.update_row(id, row_id, patch)` (**patch ONLY the fields you are changing** — see gotchas), `brains.boards.delete(id, row_id)` (SOFT delete — the row keeps its id and is undoable), `brains.boards.restore(id, row_id)`, `brains.boards.list_skills(id)`, `brains.boards.run_skill(id, name, inputs)`. Flat aliases exist (`brains.get_board`, `brains.append_board_rows`, `brains.update_board_row`, …).
 
 **Integrations — there are TWO distinct paths. Pick by integration class (confirm with `list_integrations`, see below):**
@@ -110,7 +110,7 @@ Ask, verbatim:
 
 > "What does the agent need to look up before it acts? Common patterns: a board's rows (e.g. CRM leads), the full page body of the triggering email, recent calendar events for context. Anything in particular for yours, or just the trigger payload?"
 
-Wait. From the answer derive which read tools the source will call: `get_board` (paginate over `{dataset, offset, limit}` if the board is large), `get_page`, `search`, `query`, `list_calendar_events`, etc. You'll bake these into the skeleton.
+Wait. From the answer derive which read tools the source will call: `get_board` (paginate over `{dataset, offset, limit}` if the board is large), `get_page`, `search`, `query_pages`, `list_calendar_events`, etc. You'll bake these into the skeleton.
 
 **If the read involves an integration** (e.g. "open GitHub PRs", "this Monday board's items", "refresh my Gmail first"), pick the path from **the sandbox authoring contract above** — don't guess:
 - gmail / calendar / drive data the cron hasn't ingested yet → `brains.fetch` (shape above).
@@ -136,15 +136,15 @@ Wait for the answer.
 
 **If the user picks any of the first three** (anything that touches a shared board), follow up immediately:
 
-> "What's the natural unique id for one event of this kind? For an email, that's the page slug (`postId`). For a calendar event, the event_id. The skeleton uses this to skip rows we already logged so the same email doesn't appear twice — including across teammates running similar agents or replays."
+> "What's the natural unique id for one event of this kind? For an email, that's the message ref (`postId`). For a calendar event, the event_id. The skeleton uses this to skip rows we already logged so the same email doesn't appear twice — including across teammates running similar agents or replays."
 
 Wait. Save `dedupeField` (e.g. `updates`) and `dedupeKey` (e.g. `postId`).
 
-**If they say "I don't know"**, propose: *"For emails I'd use the page slug as `postId`. Can do that?"* and confirm.
+**If they say "I don't know"**, propose: *"For emails I'd use the message ref (the reply's ref, else the page slug) as `postId`. Can do that?"* and confirm.
 
 **If the write target is `act_on_integration`, use this generated contract:**
 
-Discover with `query type=integration_action text="<intent>"`.
+Discover with `query_pages type=integration_action text="<intent>"`.
 It returns slug/title/snippet, so call `get_page` on the selected
 slug to read frontmatter. Use its `install_id`, `action_name`, and structured
 `input` in `brains.act`; this tuple is the only call
@@ -238,7 +238,7 @@ Derive from Steps 3 + 4. The user doesn't pick this — you do. Mention it inlin
 | Read a board / list boards | `get_board` / `list_boards` |
 | Read a page body | `get_page` |
 | Keyword search | `search` |
-| Semantic query, **and `brains.discover` / `brains.discoverRows`** | `query` (both helpers call the `query` tool — granting only `search` fails at runtime) |
+| Semantic search (`brains.query` / `discover` / `discoverRows`) | `query_pages` / `query_boards` + `query_mini_sites` / `query_rows` (granting only `search` fails; + `query` for `brains.query` paging) |
 | List recent pages | `list_pages` |
 | Calendar window | `list_calendar_events` |
 | Run a board skill | `run_board_skill` |
@@ -434,13 +434,16 @@ Skeletons below show Style A first; the final one shows Style B for reference.
 
 ```ts
 async function main() {
-  const ev = brains.event as { page?: { slug: string; type: string; title: string; updated_at: string; frontmatter: Record<string, unknown> } };
+  const ev = brains.event as {
+    page?: { slug: string; type: string; title: string; updated_at: string; frontmatter: Record<string, unknown> };
+    arrival?: { ref: string; from: string | null; date: string | null; sent: boolean }; // set on a reply
+  };
   const page = ev.page;
   if (!page || page.type !== "<PAGE_TYPE>") return; // filter
 
   const BOARD_ID = "<BOARD_UUID>";
   const DEDUPE_KEY = "<postId|event_id|...>"; // upstream stable id field on each updates entry
-  const dedupeValue = page.slug;               // for emails: page slug. For calendar: page.frontmatter.event_id, etc.
+  const dedupeValue = ev.arrival?.ref ?? page.slug; // for emails: the message ref. For calendar: page.frontmatter.event_id, etc.
 
   // --- match: read enough rows to find the target lead/row, then derive the company row.
   // Boards may be large; paginate if you expect >500 rows.
@@ -467,10 +470,15 @@ async function main() {
   // --- assemble the entry. Pull body if you want it in content.
   const full = await brains.get_page(page.slug) as { markdown?: string };
   const body = (full.markdown ?? "").replace(/^---\n[\s\S]*?\n---\n+/, "").trim();
+  // Read only this run's message: the reply's section, or a thread page's first message.
+  const ownRef = ev.arrival?.ref ?? (page.slug.startsWith("email-thread:") ? String((page.frontmatter.collapsed_refs as string[] | undefined)?.[0] ?? "") : "");
+  const open = "<!-- brains:collapse-arrival ref=" + ownRef + " -->", i = ownRef ? body.indexOf(open) : -1;
+  const j = body.indexOf("<!-- /brains:collapse-arrival ref=" + ownRef + " -->", i);
+  const text = i === -1 ? body : body.slice(i + open.length, j === -1 ? undefined : j).trim();
   const entry = {
     user: "automation:<NAME>",
-    postId: page.slug,
-    content: page.title + "\n\n" + body.slice(0, 2400),
+    postId: dedupeValue,
+    content: page.title + "\n\n" + text.slice(0, 2400),
     createdAt: new Date().toISOString(),
     parentPostId: "",
   };
@@ -534,56 +542,26 @@ await main();
 
 ### `page_ingested_log_to_board_style_b` — same job, **Style B (import + default export)**
 
-Functionally identical to the first skeleton — illustrates the ESM idiom for authors who reach for it naturally. The runner accepts both.
+The same job as the first skeleton, in the ESM idiom for authors who reach for it naturally; copy the first skeleton's body into it. The runner accepts both.
 
 ```ts
 import { brains } from "./brains.ts";
 
 export default async function run(ctx: {
-  trigger: { page?: { slug: string; type: string; title: string; updated_at: string; frontmatter: Record<string, unknown> } };
+  trigger: {
+    page?: { slug: string; type: string; title: string; updated_at: string; frontmatter: Record<string, unknown> };
+    arrival?: { ref: string; from: string | null; date: string | null; sent: boolean };
+  };
   brains: typeof brains;
   runtime: { verify: boolean };
 }) {
   const page = ctx.trigger.page;
   if (!page || page.type !== "<PAGE_TYPE>") return; // filter
 
-  const BOARD_ID = "<BOARD_UUID>";
-  const DEDUPE_KEY = "<postId|event_id|...>";
-  const dedupeValue = page.slug;
-
-  // Paginate the board.
-  const allRows: Array<Record<string, unknown>> = [];
-  let offset = 0; const PAGE = 1000;
-  while (true) {
-    const b = await ctx.brains.boards.get(BOARD_ID, { dataset: "default", offset, limit: PAGE }) as { data: { datasets: { default?: { rows?: Array<Record<string, unknown>> } } } };
-    const chunk = b.data?.datasets?.default?.rows ?? [];
-    allRows.push(...chunk);
-    if (chunk.length < PAGE) break;
-    offset += chunk.length;
-    if (offset > 5000) break;
-  }
-  const target = allRows.find((r) => /* match logic */ false);
-  if (!target) { console.log("no match"); return; }
-
-  // Idempotency.
-  const existing = (Array.isArray(target.updates) ? target.updates : []) as Array<Record<string, unknown>>;
-  if (existing.some((u) => u[DEDUPE_KEY] === dedupeValue)) {
-    console.log("already logged " + dedupeValue);
-    return;
-  }
-
-  // get_page returns both `markdown` (raw) and `body` (frontmatter stripped) —
-  // pick whichever fits.
-  const full = await ctx.brains.get_page(page.slug);
-  const entry = {
-    user: "automation:<NAME>",
-    postId: page.slug,
-    content: page.title + "\n\n" + full.body.slice(0, 2400),
-    createdAt: new Date().toISOString(),
-    parentPostId: "",
-  };
-  await ctx.brains.boards.update_row(BOARD_ID, target.row_id as string, { updates: [...existing, entry] });
-  console.log("appended " + dedupeValue);
+  // The rest is the first skeleton's body, with `ctx.brains` for `brains` and
+  // `ctx.trigger.arrival` for `ev.arrival`: dedupe on `arrival?.ref ?? page.slug`,
+  // read the board, skip an entry already logged, read only this run's message
+  // section (`get_page` also returns `body`, frontmatter stripped), then append.
 }
 ```
 
