@@ -40,5 +40,5 @@ playbook tells you to.
 ## Bulk upload
 
 1. `create_import_grant` for the target board + dataset → an ephemeral `imp_` token that can only append to that one board/dataset, for a short TTL.
-2. Write a local script that parses the file and POSTs rows to `bulk_append_rows` in batches (at most 5000 rows and 1 MiB of JSON per call), passing the grant token as its Bearer credential. Derive the column mapping once from a small sample.
+2. Write a local script that parses the file and POSTs rows to `bulk_append_rows` in batches (at most 5000 rows per call, with the whole request at most 1 MiB; on a 413 send fewer rows), passing the grant token as its Bearer credential. Derive the column mapping once from a small sample.
 3. Run the script — the full file never enters your context.
