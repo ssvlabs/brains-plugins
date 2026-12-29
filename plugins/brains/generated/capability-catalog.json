@@ -13,9 +13,9 @@
     },
     {
       "capability_id": "brains-features",
-      "catalog_sha256": "41be89e7bdb9acf3ce969967e563bb3f2959696159d7f5d09d02738cab05e612",
+      "catalog_sha256": "88b8fe7114fd50ca437b9cd36df6a5e064578d0e5a84f641b77d52e185e02115",
       "artifact_path": "plugins/brains/skills/brains-build/SKILL.md",
-      "artifact_sha256": "4814ade3edc3de1811958d49130b1d0b6b1ba728254149e4ccbdf1ba110a914e"
+      "artifact_sha256": "05a5f4ea8d300bfbde8873682de8a78ac992890c7f866a05a4658947c0ada064"
     },
     {
       "capability_id": "procedure:board",
@@ -36,5 +36,5 @@
       "artifact_sha256": "3e95e12643ff463594f7ac1ffc8ad7a0120011e20d789bf5921db16d6059b153"
     }
   ],
-  "source_commit": "1c264d9e088d67445c3fcff7b4a69a58d8e7b194"
+  "source_commit": "289a23b64b699d00e904ea5ce58867785014ea32"
 }
