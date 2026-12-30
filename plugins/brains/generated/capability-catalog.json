@@ -7,27 +7,27 @@
   "artifacts": [
     {
       "capability_id": "integration-actions",
-      "catalog_sha256": "6f0d1845064970b89e9e623e838314f57fe4c77393637224720f36fe48dbf2be",
+      "catalog_sha256": "71d9c21675c5150f105c2b8b878689ab20310204457ca294ed0bcac54e8e753f",
       "artifact_path": "plugins/brains/skills/brains-write/SKILL.md",
-      "artifact_sha256": "6cd05a7cc7a251cf160462d7601e013f1eaaf0941b75a908dcc98a9bfae21498"
+      "artifact_sha256": "5ff900c7a02975db10631f466eb73d9d0a37f8c01b3953549c1188d05af22fd7"
     },
     {
       "capability_id": "brains-features",
-      "catalog_sha256": "dba4be54c2492259bed3a05683af665c98d7de0562cac8017917588680f5e4ef",
+      "catalog_sha256": "3bf460af07ebe633bdf8781829743eb266d5e455cf6a692ec076e497dddcc4ee",
       "artifact_path": "plugins/brains/skills/brains-build/SKILL.md",
-      "artifact_sha256": "bb2c369faf49c884f332bfdc8a10890dbe66ae4d7a99859066a46096dfaeaf90"
+      "artifact_sha256": "2cc69c0b82e3be5b38382c29a6347614ed7989e99acdac6146ae45aeb2d88729"
     },
     {
       "capability_id": "procedure:board",
       "catalog_sha256": "d9242158554683b1b18ac2f26ebfecf6c0d42c00e480524be2e6ee35df1fb879",
       "artifact_path": "plugins/brains/skills/brains-board/SKILL.md",
-      "artifact_sha256": "d7ea8d401d7742ef060377e9c4d1d93e5f8327dc2932306b29d766caf749b344"
+      "artifact_sha256": "5106899f2329460dd936d3701109b513a8d28bc2459d77810a7ac862958d9012"
     },
     {
       "capability_id": "procedure:automation",
       "catalog_sha256": "25a7694ffe3089a60aa7d9561bd09d83d47b169846cea9f4953103895de50427",
       "artifact_path": "plugins/brains/skills/brains-automation/SKILL.md",
-      "artifact_sha256": "da984f6e89f0f362aec66309c8708aeb88311ea65c48a2565124cb9d5eafbcf1"
+      "artifact_sha256": "4f96132df96581ca7a3a3ec4821214e700ceb53caaabc67ac79fa0571a524594"
     },
     {
       "capability_id": "procedure:workflow",
@@ -36,5 +36,5 @@
       "artifact_sha256": "3e95e12643ff463594f7ac1ffc8ad7a0120011e20d789bf5921db16d6059b153"
     }
   ],
-  "source_commit": "89465c05823d43a3559ad12d2192f5b60808ebef"
+  "source_commit": "914ccea8ceaf30494fe8200c152aa4780a1fefa7"
 }

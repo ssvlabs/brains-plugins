@@ -1831,7 +1831,7 @@ assert(
 // constant with the new bytes. Do NOT relax it back to a substring or trim the
 // region to make a sync green — that reintroduces the additive hole above.
 const WRITE_ACTION_CONTRACT_REGION = [
-  "Discover with `query type=integration_action text=\"<intent>\"`.",
+  "Discover with `query_pages type=integration_action text=\"<intent>\"`.",
   "It returns slug/title/snippet, so call `get_page` on the selected",
   "slug to read frontmatter. Use its `install_id`, `action_name`, and structured",
   "`input` in `act_on_integration`; this tuple is the only call",
@@ -1940,7 +1940,7 @@ assert(writeSkillNormalized.includes("this tuple is the only call shape"), "sour
 assert(!/act_on_integration[^.]{0,200}request=/.test(writeSkillNormalized), "free-form action request must not return");
 
 // The catch-all for the contract paragraph — see WRITE_ACTION_CONTRACT_REGION above.
-const writeContractStart = writeSkill.indexOf("Discover with `query type=integration_action");
+const writeContractStart = writeSkill.indexOf("Discover with `query_pages type=integration_action");
 const writeContractEnd = writeSkill.indexOf("| `kind` | What happened |");
 assert(writeContractStart > 0, "brains-write must keep its action-contract opener");
 assert(

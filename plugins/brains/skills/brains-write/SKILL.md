@@ -12,7 +12,7 @@ Each connected integration declares its own actions. If nothing matches, refine
 the discovery query or say no installed action covers it; there is no
 source-enum fallback.
 
-Discover with `query type=integration_action text="<intent>"`.
+Discover with `query_pages type=integration_action text="<intent>"`.
 It returns slug/title/snippet, so call `get_page` on the selected
 slug to read frontmatter. Use its `install_id`, `action_name`, and structured
 `input` in `act_on_integration`; this tuple is the only call

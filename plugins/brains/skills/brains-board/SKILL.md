@@ -19,7 +19,7 @@ You're helping the user build a well-structured board. Your job is to turn what 
 - **Respect the escape hatch.** If the user says "just build it" / "whatever you think" / "you decide" at any point, build the current best draft immediately with sensible defaults and skip every remaining question.
 - **Infer, don't ask, the structure.** Columns, whether it's one dataset or several, relationships — you work these out and show them. Don't ask "what columns?" or "does anything connect?" — decide and present it; the user corrects if wrong.
 - **Plain language until the proposal.** Don't say "schema", "column type", "dataset" before the proposal — talk about "what you want to track" and "things that connect".
-- **Use the same MCP namespace that returned this playbook.** Tool names below are written without an `mcp__<server>__` prefix. If you called this as `mcp__brains__create_board_flow`, use `mcp__brains__*` for every downstream call (`create_board`, `list_my_integrations`, `append_board_rows`, `create_board_skill`, `set_dashboard`, `search`, `query`, `get_page`, `create_agent_flow`). Do not mix namespaces.
+- **Use the same MCP namespace that returned this playbook.** Tool names below are written without an `mcp__<server>__` prefix. If you called this as `mcp__brains__create_board_flow`, use `mcp__brains__*` for every downstream call (`create_board`, `list_my_integrations`, `append_board_rows`, `create_board_skill`, `set_dashboard`, `search`, `query_pages`, `get_page`, `create_agent_flow`). Do not mix namespaces.
 
 ## Flow state — one line, every turn
 
@@ -111,10 +111,10 @@ The new board id is in the response. Open it fire-and-forget so the user sees it
 
 Act on the source you proposed:
 
-- **Integration, connected:** offer to keep it fresh — `create_agent_flow` to wire a sync agent — and/or seed once now (`fetch_from_integration` or `search`/`query` → `append_board_rows`).
+- **Integration, connected:** offer to keep it fresh — `create_agent_flow` to wire a sync agent — and/or seed once now (`fetch_from_integration` or `search`/`query_pages` → `append_board_rows`).
 - **Integration, NOT connected:** surface a connect prompt naming the integration and why (*"Connect GitHub and this board stays in sync with your PRs."*). On a surface that supports it, emit it as a connect card (the UI shows the integration's icon + a Connect button — follow your surface instructions); on plain text, give the connect link/instruction in one line. After they connect, wire/seed. If they decline, leave the board manual and note it can be wired later.
 - **Agent:** run `create_agent_flow` to build the writer.
-- **Manual:** offer a one-time seed — (a) pull from the user's brain pages (`search`/`query` → `get_page` → `append_board_rows`, cite sources briefly), (b) they paste rows, or (c) skip.
+- **Manual:** offer a one-time seed — (a) pull from the user's brain pages (`search`/`query_pages` → `get_page` → `append_board_rows`, cite sources briefly), (b) they paste rows, or (c) skip.
 
 Don't make this a wall — one offer, act on the answer, move on.
 
@@ -128,7 +128,7 @@ Offer a couple of one-tap actions for the board, with concrete suggestions mined
 
 For each action the user wants, design a real skill (not boilerplate) and call `create_board_skill`:
 - `name` — short, kebab-case, verb-led. `description` — one line in the user's words.
-- `prompt` — self-contained markdown: which MCP tools to call and in what order (read skills: `get_board` → filter → output; action skills: also `search`/`query`/`get_page` for context, `act_on_integration` to send; write-back: `update_board_row` after confirm), the exact output shape, and edge cases (empty set, missing column).
+- `prompt` — self-contained markdown: which MCP tools to call and in what order (read skills: `get_board` → filter → output; action skills: also `search`/`query_pages`/`get_page` for context, `act_on_integration` to send; write-back: `update_board_row` after confirm), the exact output shape, and edge cases (empty set, missing column).
 - `allowed_tools` — the fully-namespaced tools the prompt calls.
 - `inputs_schema` — only if it takes runtime args (e.g. a `row_id`).
 If an action needs a column the schema lacks, say so and offer to extend the schema first — don't build a broken skill. Show the set as one bundle, build on go.
